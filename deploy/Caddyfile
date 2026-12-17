@@ -1,0 +1,66 @@
+# CỔNG VÀO DUY NHẤT (80/443) của Bóng Nước Đại Náo. Caddy tự lấy chứng chỉ Let's Encrypt (chế độ public).
+#   /v1/*             -> server tài khoản (account:8080)
+#   /client/files/*   -> gói .pck phát thẳng từ đĩa (Range, cache bất biến). Trước khi phát, forward_auth hỏi account:
+#                        core-*.pck công khai (để hiện màn đăng nhập), gói còn lại phải có token tải gói.
+#   /download/*       -> APK launcher
+#   /internal/*       -> chặn (chỉ dùng trong mạng Swarm)
+#   mọi đường khác     -> bản Web + trang giới thiệu (service web)
+# SITE_ADDR: tên miền (public, tự có HTTPS) | :80 (proxy — đã có Nginx/Traefik phía trước lo TLS) | :8088 (máy dev).
+{
+	servers {
+		# Proxy phía trước nằm trong mạng riêng: tin X-Forwarded-For của nó để account thấy IP thật của người chơi.
+		trusted_proxies static private_ranges
+	}
+	auto_https disable_redirects
+	admin off
+}
+
+{$SITE_ADDR} {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	# Chặn tải lên lớn (API chỉ nhận JSON nhỏ, hồ sơ tối đa 256 KB).
+	request_body {
+		max_size 512KB
+	}
+
+	handle /internal/* {
+		respond 404
+	}
+
+	handle /v1/* {
+		encode zstd gzip
+		reverse_proxy account:8080 {
+			health_uri /healthz
+		}
+	}
+	handle /healthz {
+		reverse_proxy account:8080
+	}
+
+	handle /client/files/* {
+		forward_auth account:8080 {
+			uri /internal/authz/pack
+			copy_headers Authorization
+		}
+		root * /srv
+		# Tên file có mã băm nội dung -> không bao giờ đổi: cache vĩnh viễn (trình duyệt, CDN).
+		header Cache-Control "public, max-age=31536000, immutable"
+		header Content-Type "application/octet-stream"
+		file_server
+	}
+
+	handle_path /download/* {
+		root * /srv/download
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy web:8080
+	}
+}

@@ -1,0 +1,6 @@
+# Khóa máy dev / VPS — KHÔNG commit
+.env
+deploy/deploy.env
+*.pem
+*.key
+account/account

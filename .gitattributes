@@ -1,0 +1,4 @@
+# Script chạy trên VPS Linux: giữ LF
+*.sh text eol=lf
+Caddyfile text eol=lf
+*.yml text eol=lf

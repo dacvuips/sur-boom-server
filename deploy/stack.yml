@@ -1,0 +1,109 @@
+# DOCKER SWARM STACK "bom" — image lấy từ Docker Hub, khóa là Docker secrets (file /run/secrets/*).
+# Không chạy tay: deploy/swarm_up.sh xuất các biến ${...} rồi chạy docker stack deploy.
+#   BOM_DIR      thư mục trên VPS (/opt/bom): stack.env, secrets/, client/ (gói .pck + manifest), download/ (APK)
+#   HUB          tài khoản Docker Hub
+#   ACCOUNT_TAG  <HUB>/bom-account:<TAG>   (repo bom-godot-server build)
+#   WEB_TAG      <HUB>/bom-web:<TAG>       (repo game bom-godot build: bản Web + trang giới thiệu)
+#   H_<TÊN>      mã băm nội dung file secret/config: Swarm không sửa secret tại chỗ, đổi nội dung = tên mới
+#
+# Mạng: "edge" (caddy, web, account) và "backend" (account, postgres — internal, mã hoá). Caddy/web không tới được
+# Postgres; Postgres không ra Internet. Chỉ Caddy mở cổng (stack.public.yml, mode host để thấy IP thật).
+version: "3.8"
+
+x-main-node: &main-node
+  constraints: [node.labels.bom.main == true]
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: bom
+      POSTGRES_DB: bom
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bom"]
+      interval: 5s
+      retries: 30
+    stop_grace_period: 60s
+    deploy:
+      replicas: 1
+      placement: *main-node   # dữ liệu ở volume cục bộ của node này
+      restart_policy: { condition: any, delay: 5s }
+      resources: { limits: { memory: 1G } }
+
+  account:
+    image: ${HUB}/bom-account:${ACCOUNT_TAG}
+    env_file: [ "${BOM_DIR}/stack.env" ]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
+      PASSWORD_PEPPER_FILE: /run/secrets/password_pepper
+      TOKEN_HMAC_KEY_FILE: /run/secrets/token_hmac_key
+      CLIENT_DIR: /client
+      TRUST_PROXY: "true"
+    secrets: [database_url, jwt_private_key, password_pepper, token_hmac_key]
+    volumes:
+      - { type: bind, source: "${BOM_DIR}/client", target: /client, read_only: true }
+    networks: [edge, backend]
+    deploy:
+      replicas: 1   # rate limit trong RAM — nhiều bản thì giới hạn tính riêng từng bản
+      placement: *main-node
+      restart_policy: { condition: any, delay: 3s }
+      # start-first: bản mới chạy + healthcheck ổn rồi mới tắt bản cũ -> cập nhật không rớt đăng nhập.
+      update_config: { order: start-first, failure_action: rollback, monitor: 20s }
+      rollback_config: { order: start-first }
+      resources: { limits: { memory: 512M } }
+
+  web:
+    image: ${HUB}/bom-web:${WEB_TAG}
+    networks: [edge]
+    deploy:
+      replicas: 2   # file tĩnh, không trạng thái
+      update_config: { order: start-first, failure_action: rollback }
+      restart_policy: { condition: any, delay: 3s }
+      resources: { limits: { memory: 128M } }
+
+  caddy:
+    image: caddy:2.8-alpine
+    environment:
+      SITE_ADDR: ${SITE_ADDR}   # public: <DOMAIN> | proxy: :80
+    configs:
+      - { source: caddyfile, target: /etc/caddy/Caddyfile }
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+      - { type: bind, source: "${BOM_DIR}/client/files", target: /srv/client/files, read_only: true }
+      - { type: bind, source: "${BOM_DIR}/download", target: /srv/download, read_only: true }
+    networks: [edge]
+    deploy:
+      replicas: 1
+      placement: *main-node
+      restart_policy: { condition: any, delay: 3s }
+      resources: { limits: { memory: 256M } }
+
+networks:
+  edge:
+    driver: overlay
+    attachable: true   # chế độ proxy: proxy có sẵn nối vào mạng này để tới caddy:80
+  backend:
+    driver: overlay
+    internal: true
+    driver_opts: { encrypted: "true" }
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+
+configs:
+  caddyfile: { file: "${BOM_DIR}/deploy/Caddyfile", name: "bom_caddyfile_${H_CADDYFILE}" }
+
+secrets:
+  db_password: { file: "${BOM_DIR}/secrets/db_password", name: "bom_db_password_${H_DB_PASSWORD}" }
+  database_url: { file: "${BOM_DIR}/secrets/database_url", name: "bom_database_url_${H_DATABASE_URL}" }
+  jwt_private_key: { file: "${BOM_DIR}/secrets/jwt_private_key", name: "bom_jwt_private_key_${H_JWT_PRIVATE_KEY}" }
+  password_pepper: { file: "${BOM_DIR}/secrets/password_pepper", name: "bom_password_pepper_${H_PASSWORD_PEPPER}" }
+  token_hmac_key: { file: "${BOM_DIR}/secrets/token_hmac_key", name: "bom_token_hmac_key_${H_TOKEN_HMAC_KEY}" }

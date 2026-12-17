@@ -1,0 +1,99 @@
+# Push lên main (đổi account/ hoặc deploy/) -> go vet + test -> build image account -> Docker Hub -> VPS (docker stack deploy).
+# Cài đặt 1 lần: deploy/README.md mục "GitHub Actions".
+name: Account server
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "account/**"
+      - "deploy/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-account
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: account
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: account/go.mod
+          cache-dependency-path: account/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Quét lỗ hổng thư viện (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ${{ vars.DOCKER_HUB_USERNAME || secrets.DOCKER_HUB_USERNAME }}/bom-account
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: echo "tag=$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        if: ${{ vars.VPS_PLATFORM == 'linux/arm64' }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKER_HUB_USERNAME || secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_PASSWORD }}   # Access Token, không phải mật khẩu đăng nhập
+      - uses: docker/build-push-action@v6
+        with:
+          context: account
+          platforms: ${{ vars.VPS_PLATFORM || 'linux/amd64' }}
+          push: true
+          provenance: true
+          sbom: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # Bật "Required reviewers" cho environment này nếu muốn duyệt tay trước khi lên máy thật.
+    environment: production
+    env:
+      HUB: ${{ vars.DOCKER_HUB_USERNAME || secrets.DOCKER_HUB_USERNAME }}
+      TAG: ${{ needs.build.outputs.tag }}
+      VPS: ${{ vars.VPS_USER }}@${{ vars.VPS_HOST }}
+      PORT: ${{ vars.VPS_PORT || '22' }}
+      DIR: ${{ vars.REMOTE_DIR || '/opt/bom' }}
+      DOMAIN: ${{ vars.DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Khóa SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then echo "Thiếu secret VPS_SSH_KEY / VPS_KNOWN_HOSTS"; exit 1; fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Đẩy deploy/ + docker stack deploy
+        run: |
+          SSH_OPTS="-o ServerAliveInterval=30 -o ServerAliveCountMax=10 -p $PORT"
+          tar -czf - --exclude=./deploy/deploy.env ./deploy | ssh $SSH_OPTS "$VPS" "mkdir -p '$DIR' && tar -xzf - -C '$DIR'"
+          ssh $SSH_OPTS "$VPS" "cd '$DIR' && bash deploy/swarm_up.sh '$HUB' 'account=$TAG'"
+      - name: Kiểm tra https://DOMAIN/healthz
+        run: curl -fsS --retry 10 --retry-delay 6 --retry-all-errors "https://$DOMAIN/healthz"

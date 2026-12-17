@@ -1,0 +1,66 @@
+# Chạy cả hệ thống trên MÁY DEV:  docker compose up -d --build
+#   Cổng vào (như máy thật) : http://localhost:8088   (/v1 API, /client/files gói, /play/ bản Web, /download APK)
+#   PostgreSQL              : 127.0.0.1:5433  (user/db bom, mật khẩu = DB_PASSWORD trong .env)
+# Khóa nằm trong .env (chép .env.example, tạo khóa: docker compose run --rm --no-deps account genkeys).
+# Bản cài game (gói .pck + manifest) và bản Web lấy từ repo game ../bom-godot (python tools/build_client_update.py ...).
+# Máy chủ thật dùng Docker Swarm: deploy/stack.yml (xem deploy/README.md).
+
+name: bom
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: bom
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?thiếu DB_PASSWORD trong .env}
+      POSTGRES_DB: bom
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bom"]
+      interval: 2s
+      retries: 30
+
+  account:
+    build: ./account
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://bom:${DB_PASSWORD}@postgres:5432/bom?sslmode=disable
+      CLIENT_DIR: /client
+      TRUST_PROXY: "true"
+    volumes: ["${CLIENT_DIR_HOST:-../bom-godot/build/client}:/client:ro"]
+    networks: [backend, edge]
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  web:
+    image: nginxinc/nginx-unprivileged:1.27-alpine
+    volumes:
+      - ../bom-godot/docker/web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${WEB_DIR_HOST:-../bom-godot/build/web}:/usr/share/nginx/html/play:ro
+      - ../bom-godot/web:/usr/share/nginx/html/site:ro
+    networks: [edge]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8-alpine
+    environment:
+      SITE_ADDR: ":8088"
+    ports: ["${CADDY_BIND:-127.0.0.1}:8088:8088"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CLIENT_DIR_HOST:-../bom-godot/build/client}/files:/srv/client/files:ro
+      - ${DOWNLOAD_DIR_HOST:-../bom-godot/build/download}:/srv/download:ro
+    networks: [edge]
+    restart: unless-stopped
+    depends_on: [account, web]
+
+networks:
+  backend:
+    internal: true    # Postgres không ra được Internet, Caddy/web không tới được Postgres
+  edge:
+
+volumes:
+  pgdata:
