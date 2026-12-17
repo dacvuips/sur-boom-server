@@ -4,6 +4,7 @@
 #   bash deploy/deploy.sh env              tạo stack.env + secrets/ NGAY TRÊN VPS (khóa sinh trên VPS, không qua máy dev)
 #   bash deploy/deploy.sh account          build + push image account từ máy này rồi deploy (khi chưa dùng Actions)
 #   bash deploy/deploy.sh redeploy [account=<TAG>] [web=<TAG>]   deploy lại / quay về bản cũ
+#   bash deploy/deploy.sh rooms            build + push image rooms (sảnh/phòng realtime), cập nhật JWT_PUBLIC_KEYS rồi deploy
 #   bash deploy/deploy.sh client           đẩy gói .pck mới + manifest đã ký (repo game: build/client/)
 #   bash deploy/deploy.sh apk              đẩy APK launcher (repo game: build/download/)
 #   bash deploy/deploy.sh status | logs <service>
@@ -104,6 +105,33 @@ EOF
 		docker push "$HUB/bom-account:$tag"
 		push_deploy_dir
 		ssh_ "cd '$R' && bash deploy/swarm_up.sh '$HUB' 'account=$tag'"
+		;;
+	rooms)
+		tag="$(date -u +%Y%m%d-%H%M)-local"
+		docker build -t "$HUB/bom-rooms:$tag" "$repo/rooms"
+		docker tag "$HUB/bom-rooms:$tag" "$HUB/bom-rooms:latest"
+		if [ "$HUB" = local ]; then   # không có registry: gửi image thẳng sang VPS
+			docker save "$HUB/bom-rooms:$tag" "$HUB/bom-rooms:latest" | gzip | ssh_ 'gunzip | docker load'
+		else
+			docker push "$HUB/bom-rooms:$tag"
+			docker push "$HUB/bom-rooms:latest"
+		fi
+		push_deploy_dir
+		# Khóa CÔNG KHAI cho server phòng: lấy từ seed Ed25519 trên VPS (khóa bí mật không rời VPS).
+		ssh_ "bash -s" <<'PUB'
+set -euo pipefail
+cd /opt/bom
+kid="$(grep -E '^JWT_KID=' stack.env | cut -d= -f2-)"
+seed_hex="$(base64 -d secrets/jwt_private_key | head -c 32 | od -An -v -tx1 | tr -d ' \n')"
+der_hex="302e020100300506032b657004220420${seed_hex}"
+pub_b64="$(printf "$(printf '%s' "$der_hex" | sed 's/../\\x&/g')" | openssl pkey -inform DER -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n')"
+line="JWT_PUBLIC_KEYS=${kid}:${pub_b64}"
+grep -v '^JWT_PUBLIC_KEYS=' stack.env > stack.env.tmp || true
+printf '%s\n' "$line" >> stack.env.tmp
+chmod 600 stack.env.tmp && mv stack.env.tmp stack.env
+echo "Đã cập nhật JWT_PUBLIC_KEYS (kid $kid)"
+PUB
+		ssh_ "cd '$R' && bash deploy/swarm_up.sh '$HUB' 'rooms=$tag'"
 		;;
 	redeploy)
 		shift
