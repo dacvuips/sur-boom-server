@@ -61,7 +61,16 @@ if [ "$EDGE" = public ]; then
 	stack_files+=(-c deploy/stack.public.yml); export SITE_ADDR="$DOMAIN"
 else
 	export SITE_ADDR=":80"
+	PROXY_NETWORK="$(grep -E '^PROXY_NETWORK=' stack.env | cut -d= -f2- || true)"
+	if [ -n "$PROXY_NETWORK" ]; then
+		docker network inspect "$PROXY_NETWORK" >/dev/null 2>&1 || { echo "Không có mạng $PROXY_NETWORK (PROXY_NETWORK trong stack.env)" >&2; exit 1; }
+		export PROXY_NETWORK
+		stack_files+=(-c deploy/stack.proxynet.yml)
+		echo "== Proxy có sẵn tới Caddy qua mạng $PROXY_NETWORK: http://${STACK}_caddy:80"
+	fi
 fi
+# Dải IP proxy/CDN tin được thêm (Cloudflare...): Caddy đọc IP thật của người chơi qua chúng.
+export EXTRA_TRUSTED_PROXIES="$(grep -E '^EXTRA_TRUSTED_PROXIES=' stack.env | cut -d= -f2- || true)"
 echo "== Cổng vào: $EDGE ($DOMAIN)"
 
 h() { sha256sum "$1" | cut -c1-12; }

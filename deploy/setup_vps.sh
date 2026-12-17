@@ -15,5 +15,6 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
 fi
 # Cổng quản lý Swarm (2377, 7946, 4789) không được mở ra Internet: chỉ dùng giữa các node trong mạng riêng.
 line="17 3 * * * bash $R/deploy/backup_db.sh >> $R/backups/backup.log 2>&1"
-( crontab -l 2>/dev/null | grep -v 'deploy/backup_db.sh' ; echo "$line" ) | crontab -
+# (crontab -l lỗi khi chưa có lịch nào: "|| true" để set -o pipefail không dừng script)
+( { crontab -l 2>/dev/null || true; } | grep -v 'deploy/backup_db.sh' || true; echo "$line" ) | crontab -
 echo "Xong. Thư mục: $R"

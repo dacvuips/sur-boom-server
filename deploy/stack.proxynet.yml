@@ -1,0 +1,13 @@
+# Chế độ proxy, khi reverse proxy có sẵn (Nginx Proxy Manager, Traefik...) chạy trong Swarm: nối Caddy của bom vào
+# mạng overlay của proxy đó. Proxy chuyển tên miền tới http://bom_caddy:80. Không phải sửa hay khởi động lại proxy.
+# swarm_up.sh tự thêm file này khi stack.env có PROXY_NETWORK=<tên mạng> (vd nginx_proxy-net).
+version: "3.8"
+
+services:
+  caddy:
+    networks: [edge, proxy]
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK}

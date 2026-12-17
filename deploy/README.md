@@ -31,6 +31,25 @@ có bản ghi A trỏ về VPS, và SSH bằng khóa.
      `bash deploy/deploy.sh redeploy web=<TAG>` sau khi đã push image `bom-web`.
 7. Kiểm tra: `curl https://DOMAIN/healthz` và `bash deploy/deploy.sh status`.
 
+### VPS dùng chung có Nginx Proxy Manager (đang chạy cho boom.jx1lite.site)
+
+Trong `/opt/bom/stack.env` đặt:
+- `EDGE=proxy` và `PROXY_NETWORK=nginx_proxy-net`: Caddy của bom nối vào mạng của NPM, không phải khởi động lại NPM.
+- `EXTRA_TRUSTED_PROXIES=<dải IP Cloudflare>`, vì tên miền bật proxy Cloudflare.
+
+Tên miền được thêm vào NPM bằng file cấu hình tùy chỉnh `/data/nginx/custom/http.conf` (volume `proxy-data` của
+`nginx_app`), không qua giao diện NPM:
+- `server_name boom.jx1lite.site` chuyển tới `http://bom_caddy:80`;
+- dùng chứng chỉ có sẵn `npm-7`, vì Cloudflare để SSL "Full" giống `play.jx1lite.site`;
+- `proxy_buffering off` để gói .pck lớn không bị ghi tạm ra đĩa.
+
+Sửa file đó xong thì chạy `docker exec <nginx_app> nginx -t && docker exec <nginx_app> nginx -s reload`.
+Muốn quản lý trong giao diện NPM: tạo Proxy Host `boom.jx1lite.site` → `http://bom_caddy:80` (Advanced:
+`proxy_buffering off; proxy_read_timeout 300s;`), **rồi xoá** `http.conf` và reload, để không bị trùng tên miền.
+
+Image build trên máy dev (`HUB=local` trong `deploy/deploy.env`) rồi gửi bằng
+`docker save local/bom-web:TAG | gzip | ssh VPS 'gunzip | docker load'`, sau đó chạy `deploy.sh redeploy web=TAG`.
+
 ### VPS đã có reverse proxy khác giữ 80/443
 
 `swarm_up.sh` tự nhận ra (`EDGE=proxy`): khi đó Caddy chỉ nghe `127.0.0.1:8088`. Proxy có sẵn cần chuyển toàn bộ

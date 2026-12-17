@@ -8,8 +8,12 @@
 # SITE_ADDR: tên miền (public, tự có HTTPS) | :80 (proxy — đã có Nginx/Traefik phía trước lo TLS) | :8088 (máy dev).
 {
 	servers {
-		# Proxy phía trước nằm trong mạng riêng: tin X-Forwarded-For của nó để account thấy IP thật của người chơi.
-		trusted_proxies static private_ranges
+		# IP thật của người chơi: đọc X-Forwarded-For từ PHẢI sang trái, bỏ qua các proxy tin được (mạng riêng = NPM/Nginx
+		# phía trước; EXTRA_TRUSTED_PROXIES = dải IP Cloudflare nếu tên miền bật proxy Cloudflare). Phần tử người chơi tự
+		# gửi (bên trái) không bao giờ được dùng -> không giả IP để lách giới hạn đăng nhập được.
+		trusted_proxies static private_ranges {$EXTRA_TRUSTED_PROXIES}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
 	}
 	auto_https disable_redirects
 	admin off
@@ -35,20 +39,25 @@
 		encode zstd gzip
 		reverse_proxy account:8080 {
 			health_uri /healthz
+			header_up X-Forwarded-For {client_ip}
 		}
 	}
 	handle /healthz {
-		reverse_proxy account:8080
+		reverse_proxy account:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle /client/files/* {
 		forward_auth account:8080 {
 			uri /internal/authz/pack
 			copy_headers Authorization
+			header_up X-Forwarded-For {client_ip}
 		}
 		root * /srv
-		# Tên file có mã băm nội dung -> không bao giờ đổi: cache vĩnh viễn (trình duyệt, CDN).
-		header Cache-Control "public, max-age=31536000, immutable"
+		# Tên file có mã băm nội dung -> không bao giờ đổi: trình duyệt cache vĩnh viễn. "private": CDN (Cloudflare) không
+		# được giữ bản sao — gói cần đăng nhập mà CDN cache thì ai cũng tải được.
+		header Cache-Control "private, max-age=31536000, immutable"
 		header Content-Type "application/octet-stream"
 		file_server
 	}

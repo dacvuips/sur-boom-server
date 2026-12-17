@@ -18,7 +18,7 @@ SSH_OPTS=(-p "${SSH_PORT:-22}" -o ServerAliveInterval=30)
 ssh_() { ssh "${SSH_OPTS[@]}" "$VPS" "$@"; }
 
 push_deploy_dir() {
-	tar -czf - -C "$repo" --exclude=deploy/deploy.env deploy | ssh_ "mkdir -p '$R' && tar -xzf - -C '$R'"
+	tar -czf - -C "$repo" --exclude=deploy/deploy.env deploy | ssh_ "mkdir -p '$R' && tar --no-same-owner -xzf - -C '$R'"
 }
 
 ## Đẩy thư mục gói: chỉ gửi file .pck máy chủ chưa có (tên file có mã băm nên không bao giờ ghi đè),

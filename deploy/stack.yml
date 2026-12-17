@@ -70,6 +70,7 @@ services:
     image: caddy:2.8-alpine
     environment:
       SITE_ADDR: ${SITE_ADDR}   # public: <DOMAIN> | proxy: :80
+      EXTRA_TRUSTED_PROXIES: ${EXTRA_TRUSTED_PROXIES:-}   # vd dải IP Cloudflare (stack.env)
     configs:
       - { source: caddyfile, target: /etc/caddy/Caddyfile }
     volumes:
