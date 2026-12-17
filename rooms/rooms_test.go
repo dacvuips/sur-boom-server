@@ -1,0 +1,615 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// ---------------------------------------------------------------- khóa & token thử
+
+type testAuth struct {
+	priv ed25519.PrivateKey
+	v    verifier
+}
+
+func newTestAuth(t *testing.T) testAuth {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testAuth{priv: priv, v: verifier{keys: map[string]ed25519.PublicKey{"k1": pub}, issuer: "bom-account", audience: "bom-game"}}
+}
+
+func (a testAuth) token(t *testing.T, id int64, typ, aud string, ttl time.Duration) string {
+	t.Helper()
+	now := time.Now()
+	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{
+		"iss": "bom-account", "aud": aud, "sub": strconv.FormatInt(id, 10), "typ": typ,
+		"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(ttl).Unix(),
+	})
+	tok.Header["kid"] = "k1"
+	s, err := tok.SignedString(a.priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// ---------------------------------------------------------------- client WebSocket thử (không dùng thư viện)
+
+type testClient struct {
+	c  net.Conn
+	br *bufio.Reader
+}
+
+func dialWS(t *testing.T, base string) *testClient {
+	t.Helper()
+	u, _ := url.Parse(base)
+	c, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	fmt.Fprintf(c, "GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", u.Host, key)
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("handshake: %s", resp.Status)
+	}
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	if got := resp.Header.Get("Sec-WebSocket-Accept"); got != base64.StdEncoding.EncodeToString(sum[:]) {
+		t.Fatalf("Sec-WebSocket-Accept sai: %q", got)
+	}
+	return &testClient{c: c, br: br}
+}
+
+func (tc *testClient) sendMasked(t *testing.T, op byte, payload []byte) {
+	t.Helper()
+	mask := []byte{0x37, 0xfa, 0x21, 0x3d}
+	var hdr []byte
+	hdr = append(hdr, 0x80|op)
+	n := len(payload)
+	switch {
+	case n < 126:
+		hdr = append(hdr, 0x80|byte(n))
+	case n <= 0xFFFF:
+		hdr = append(hdr, 0x80|126)
+		hdr = binary.BigEndian.AppendUint16(hdr, uint16(n))
+	default:
+		hdr = append(hdr, 0x80|127)
+		hdr = binary.BigEndian.AppendUint64(hdr, uint64(n))
+	}
+	hdr = append(hdr, mask...)
+	body := make([]byte, n)
+	for i := range payload {
+		body[i] = payload[i] ^ mask[i%4]
+	}
+	if _, err := tc.c.Write(append(hdr, body...)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (tc *testClient) sendJSON(t *testing.T, v any) {
+	t.Helper()
+	b, _ := json.Marshal(v)
+	tc.sendMasked(t, opText, b)
+}
+
+// recv đọc một khung từ server (không che).
+func (tc *testClient) recv(timeout time.Duration) (byte, []byte, error) {
+	tc.c.SetReadDeadline(time.Now().Add(timeout))
+	var h [2]byte
+	if _, err := io.ReadFull(tc.br, h[:]); err != nil {
+		return 0, nil, err
+	}
+	op := h[0] & 0x0F
+	n := uint64(h[1] & 0x7F)
+	switch n {
+	case 126:
+		var b [2]byte
+		io.ReadFull(tc.br, b[:])
+		n = uint64(binary.BigEndian.Uint16(b[:]))
+	case 127:
+		var b [8]byte
+		io.ReadFull(tc.br, b[:])
+		n = binary.BigEndian.Uint64(b[:])
+	}
+	p := make([]byte, n)
+	_, err := io.ReadFull(tc.br, p)
+	return op, p, err
+}
+
+// next trả tin JSON tiếp theo (bỏ qua khung ping).
+func (tc *testClient) next(t *testing.T) map[string]any {
+	t.Helper()
+	for {
+		op, p, err := tc.recv(3 * time.Second)
+		if err != nil {
+			t.Fatalf("đọc tin: %v", err)
+		}
+		if op == opPing {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal(p, &m); err != nil {
+			t.Fatalf("JSON sai: %s", p)
+		}
+		return m
+	}
+}
+
+// until đọc tin tới khi gặp loại t (bỏ qua tin khác).
+func (tc *testClient) until(t *testing.T, typ string) map[string]any {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		m := tc.next(t)
+		if m["t"] == typ {
+			return m
+		}
+	}
+	t.Fatalf("không thấy tin %q", typ)
+	return nil
+}
+
+func startServer(t *testing.T, a testAuth) (*httptest.Server, *Hub) {
+	t.Helper()
+	hub := NewHub(1)
+	s := &server{hub: hub, v: a.v, names: fakeNames{}, origins: map[string]bool{"https://boom.jx1lite.site": true}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws", s.serveWS)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		tk := time.NewTicker(20 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				hub.Tick(0.02)
+			}
+		}
+	}()
+	return ts, hub
+}
+
+type fakeNames struct{}
+
+func (fakeNames) Nickname(_ context.Context, id int64) (string, error) {
+	return fmt.Sprintf("P%d", id), nil
+}
+
+// ---------------------------------------------------------------- WebSocket
+
+func TestHeaderTokenList(t *testing.T) {
+	h := http.Header{}
+	h.Set("Connection", "keep-alive, Upgrade")
+	if !headerHasToken(h, "Connection", "upgrade") {
+		t.Fatal("Connection: keep-alive, Upgrade phải được nhận")
+	}
+}
+
+func TestAuthRequiredAndVerified(t *testing.T) {
+	a := newTestAuth(t)
+	ts, _ := startServer(t, a)
+	base := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// Tin đầu không phải auth -> need_auth
+	c := dialWS(t, base)
+	c.sendJSON(t, map[string]any{"t": "move", "x": 0.1})
+	if m := c.until(t, "error"); m["code"] != "need_auth" {
+		t.Fatalf("muốn need_auth, được %v", m)
+	}
+
+	// Token sai loại (pack) -> unauthorized
+	c = dialWS(t, base)
+	c.sendJSON(t, map[string]any{"t": "auth", "token": a.token(t, 7, "pack", "bom-pack", time.Minute)})
+	if m := c.until(t, "error"); m["code"] != "unauthorized" {
+		t.Fatalf("muốn unauthorized, được %v", m)
+	}
+
+	// Token hợp lệ -> welcome
+	c = dialWS(t, base)
+	c.sendJSON(t, map[string]any{"t": "auth", "token": a.token(t, 7, "access", "bom-game", time.Minute)})
+	if m := c.until(t, "welcome"); m["id"].(float64) != 7 || m["name"] != "P7" {
+		t.Fatalf("welcome sai: %v", m)
+	}
+}
+
+func TestFrameRulesRejected(t *testing.T) {
+	a := newTestAuth(t)
+	ts, _ := startServer(t, a)
+	base := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// Khung quá lớn -> server đóng kết nối
+	c := dialWS(t, base)
+	c.sendMasked(t, opText, []byte(`{"t":"auth","token":"`+strings.Repeat("a", maxMessage+10)+`"}`))
+	if op, _, err := c.recv(3 * time.Second); err == nil && op != opClose {
+		t.Fatal("khung quá lớn phải bị đóng")
+	}
+
+	// Khung không che -> đóng
+	c = dialWS(t, base)
+	c.c.Write([]byte{0x81, 0x02, 'h', 'i'})
+	if op, _, err := c.recv(3 * time.Second); err == nil && op != opClose {
+		t.Fatal("khung không che phải bị đóng")
+	}
+}
+
+func TestPingPongAndOriginCheck(t *testing.T) {
+	a := newTestAuth(t)
+	ts, _ := startServer(t, a)
+	base := "ws" + strings.TrimPrefix(ts.URL, "http")
+	c := dialWS(t, base)
+	c.sendMasked(t, opPing, []byte("x"))
+	op, p, err := c.recv(3 * time.Second)
+	if err != nil || op != opPong || string(p) != "x" {
+		t.Fatalf("pong sai: op=%d p=%q err=%v", op, p, err)
+	}
+
+	// Origin lạ -> 403
+	req, _ := http.NewRequest("GET", ts.URL+"/ws", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("origin lạ phải 403, được %s", resp.Status)
+	}
+}
+
+// ---------------------------------------------------------------- token
+
+func TestVerifierRejectsBadTokens(t *testing.T) {
+	a := newTestAuth(t)
+	if id, err := a.v.accountID(a.token(t, 5, "access", "bom-game", time.Minute)); err != nil || id != 5 {
+		t.Fatalf("token tốt bị từ chối: %v", err)
+	}
+	cases := map[string]string{
+		"pack-typ":  a.token(t, 5, "pack", "bom-game", time.Minute),
+		"wrong-aud": a.token(t, 5, "access", "bom-pack", time.Minute),
+		"expired":   a.token(t, 5, "access", "bom-game", -time.Hour),
+		"garbage":   "abc.def.ghi",
+	}
+	for name, tok := range cases {
+		if _, err := a.v.accountID(tok); err == nil {
+			t.Errorf("%s: phải bị từ chối", name)
+		}
+	}
+	// alg none
+	none := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{"iss": "bom-account", "aud": "bom-game", "sub": "5", "typ": "access", "exp": time.Now().Add(time.Minute).Unix()})
+	none.Header["kid"] = "k1"
+	ns, _ := none.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if _, err := a.v.accountID(ns); err == nil {
+		t.Error("alg none phải bị từ chối")
+	}
+}
+
+func TestParsePublicKeys(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	spec := "k1:" + base64.StdEncoding.EncodeToString(pub)
+	if keys, err := parsePublicKeys(spec); err != nil || len(keys) != 1 {
+		t.Fatalf("parse lỗi: %v", err)
+	}
+	if _, err := parsePublicKeys(""); err == nil {
+		t.Fatal("thiếu khóa phải báo lỗi")
+	}
+	if _, err := parsePublicKeys("k1:AAAA"); err == nil {
+		t.Fatal("khóa sai độ dài phải báo lỗi")
+	}
+}
+
+// ---------------------------------------------------------------- sảnh & phòng (không socket)
+
+func drain(s *Session) []map[string]any {
+	var out []map[string]any
+	for {
+		select {
+		case b := <-s.out:
+			var m map[string]any
+			json.Unmarshal(b, &m)
+			out = append(out, m)
+		default:
+			return out
+		}
+	}
+}
+
+func hasType(ms []map[string]any, typ string) bool {
+	for _, m := range ms {
+		if m["t"] == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHallPresenceAndChat(t *testing.T) {
+	h := NewHub(1)
+	a, b := NewSession(1, "An"), NewSession(2, "Binh")
+	h.Connect(a)
+	h.Connect(b)
+	h.SetPos(a, 0.2, 0.3)
+	for i := 0; i < 5; i++ {
+		h.Tick(0.05)
+	}
+	if !hasType(drain(b), "hall") {
+		t.Fatal("người B phải nhận snapshot sảnh")
+	}
+	now := time.Now()
+	if err := h.Chat(a, "  xin chào\x00 ", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Chat(a, "lần hai", now.Add(100*time.Millisecond)); err != errChatFast {
+		t.Fatalf("chat quá nhanh phải bị chặn, được %v", err)
+	}
+	if err := h.Chat(a, "   ", now.Add(5*time.Second)); err != errEmptyChat {
+		t.Fatalf("chat rỗng: %v", err)
+	}
+	got := drain(b)
+	found := false
+	for _, m := range got {
+		if m["t"] == "chat" && m["text"] == "xin chào" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("B không nhận chat (đã loại ký tự điều khiển): %v", got)
+	}
+}
+
+func TestRoomLifecycle(t *testing.T) {
+	h := NewHub(2)
+	host, p2, p3 := NewSession(1, "Host"), NewSession(2, "P2"), NewSession(3, "P3")
+	h.Connect(host)
+	h.Connect(p2)
+	h.Connect(p3)
+
+	code, err := h.CreateRoom(host, "Vui", "paint", "pipe_maze", 2)
+	if err != nil || len(code) != 6 {
+		t.Fatalf("tạo phòng: %v %q", err, code)
+	}
+	if _, err := h.CreateRoom(host, "", "paint", "pipe_maze", 2); err != errInRoom {
+		t.Fatalf("đã ở phòng phải báo in_room: %v", err)
+	}
+	if _, err := h.CreateRoom(p2, "x", "BAD MODE", "m", 2); err != errBadRoom {
+		t.Fatalf("mode sai: %v", err)
+	}
+	if _, err := h.CreateRoom(p2, "x", "paint", "m", 5); err != errBadRoom {
+		t.Fatalf("quá 4 người phải bị từ chối: %v", err)
+	}
+	if err := h.JoinRoom(p2, code); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.JoinRoom(p3, code); err != errFull {
+		t.Fatalf("phòng 2 chỗ đã đủ: %v", err)
+	}
+	if err := h.JoinRoom(p3, "999999"); err != errNotFound {
+		t.Fatalf("mã sai: %v", err)
+	}
+
+	// Host rời: quyền chuyển cho người còn lại
+	if err := h.LeaveRoom(host); err != nil {
+		t.Fatal(err)
+	}
+	if h.rooms[code].Host != 2 {
+		t.Fatalf("host phải chuyển sang 2, được %d", h.rooms[code].Host)
+	}
+	// Phòng trống thì xoá
+	h.LeaveRoom(p2)
+	if _, ok := h.rooms[code]; ok {
+		t.Fatal("phòng trống phải bị xoá")
+	}
+}
+
+func TestSingleSessionPerAccount(t *testing.T) {
+	h := NewHub(3)
+	old := NewSession(9, "A")
+	h.Connect(old)
+	code, _ := h.CreateRoom(old, "r", "paint", "m", 4)
+	newer := NewSession(9, "A")
+	h.Connect(newer)
+	select {
+	case <-old.Kicked():
+	default:
+		t.Fatal("phiên cũ phải bị ngắt")
+	}
+	if old.Room != nil {
+		t.Fatal("phiên cũ phải rời phòng")
+	}
+	if h.rooms[code] != nil && len(h.rooms[code].Members) != 0 {
+		t.Fatal("phiên cũ không được còn trong phòng")
+	}
+}
+
+func TestMatchSync(t *testing.T) {
+	h := NewHub(4)
+	host, guest := NewSession(1, "Host"), NewSession(2, "G")
+	h.Connect(host)
+	h.Connect(guest)
+	code, _ := h.CreateRoom(host, "t", "paint", "m", 4)
+	h.JoinRoom(guest, code)
+
+	if err := h.StartMatch(guest); err != errNotHost {
+		t.Fatalf("không phải host không được bắt đầu: %v", err)
+	}
+	if err := h.Input(host, 0, 0); err != errNotInRoom {
+		t.Fatalf("chưa chơi thì input bị từ chối: %v", err)
+	}
+	if err := h.StartMatch(host); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.StartMatch(host); err != errAlreadyLive {
+		t.Fatalf("bắt đầu lần hai: %v", err)
+	}
+	if err := h.JoinRoom(NewSessionIn(h, 3, "Late"), code); err != errPlaying {
+		t.Fatalf("vào phòng đang chơi: %v", err)
+	}
+	if err := h.Input(host, 2, 0); err != errBadInput {
+		t.Fatalf("dx=2 phải bị từ chối: %v", err)
+	}
+
+	startX := h.rooms[code].match.players[1].X
+	if err := h.Input(host, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	h.Tick(0.5) // 0.5 giây * 4 ô/giây = 2 ô
+	if got := h.rooms[code].match.players[1].X; got != startX+2 {
+		t.Fatalf("server phải bước 2 ô, được %v -> %v", startX, got)
+	}
+	// Giới hạn bàn chơi
+	h.Input(host, 1, 0)
+	for i := 0; i < 100; i++ {
+		h.Tick(0.1)
+	}
+	if x := h.rooms[code].match.players[1].X; x != matchW-1 {
+		t.Fatalf("phải dừng ở mép bàn chơi, được %v", x)
+	}
+
+	// Khách nhận match_start và trạng thái
+	ms := drain(guest)
+	if !hasType(ms, "match_start") || !hasType(ms, "match") {
+		t.Fatalf("khách phải nhận match_start và match: %d tin", len(ms))
+	}
+	// Rời giữa trận: trận vẫn chạy cho người còn lại
+	h.LeaveRoom(guest)
+	h.Tick(0.1)
+	if _, ok := h.rooms[code]; !ok || !h.rooms[code].Playing {
+		t.Fatal("host vẫn ở trận, phòng phải còn chạy")
+	}
+}
+
+// NewSessionIn tạo phiên và đăng ký vào hub.
+func NewSessionIn(h *Hub, id int64, name string) *Session {
+	s := NewSession(id, name)
+	h.Connect(s)
+	return s
+}
+
+// ---------------------------------------------------------------- end-to-end qua WebSocket
+
+func TestEndToEndTwoPlayersOneMatch(t *testing.T) {
+	a := newTestAuth(t)
+	ts, _ := startServer(t, a)
+	base := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	host := dialWS(t, base)
+	host.sendJSON(t, map[string]any{"t": "auth", "token": a.token(t, 11, "access", "bom-game", time.Minute)})
+	host.until(t, "welcome")
+
+	guest := dialWS(t, base)
+	guest.sendJSON(t, map[string]any{"t": "auth", "token": a.token(t, 12, "access", "bom-game", time.Minute)})
+	guest.until(t, "welcome")
+
+	host.sendJSON(t, map[string]any{"t": "room_create", "title": "Phòng thử", "mode": "paint", "map": "pipe_maze", "max": 4})
+	room := host.until(t, "room")["room"].(map[string]any)
+	code := room["code"].(string)
+
+	guest.sendJSON(t, map[string]any{"t": "room_join", "code": code})
+	gr := guest.until(t, "room")["room"].(map[string]any)
+	if gr["code"] != code || gr["count"].(float64) != 2 {
+		t.Fatalf("khách vào phòng sai: %v", gr)
+	}
+	hr := host.until(t, "room")["room"].(map[string]any)
+	if hr["count"].(float64) != 2 {
+		t.Fatalf("host phải thấy 2 người: %v", hr)
+	}
+
+	host.sendJSON(t, map[string]any{"t": "room_start"})
+	ms := host.until(t, "match_start")
+	if ms["room"] != code || len(ms["players"].([]any)) != 2 {
+		t.Fatalf("match_start sai: %v", ms)
+	}
+
+	guest.sendJSON(t, map[string]any{"t": "input", "dx": -1, "dy": 0})
+	// Chờ một khung trận mà khách đã đi về bên trái (x nhỏ hơn vị trí spawn)
+	deadline := time.Now().Add(5 * time.Second)
+	moved := false
+	for !moved && time.Now().Before(deadline) {
+		m := guest.until(t, "match")
+		for _, p := range m["players"].([]any) {
+			pm := p.(map[string]any)
+			if pm["id"].(float64) == 12 && pm["x"].(float64) < spawns[1][0] {
+				moved = true
+			}
+		}
+	}
+	if !moved {
+		t.Fatal("server không đưa người chơi đi theo lệnh input")
+	}
+
+	// Sảnh: người ngoài phòng thấy người trong phòng
+	outsider := dialWS(t, base)
+	outsider.sendJSON(t, map[string]any{"t": "auth", "token": a.token(t, 13, "access", "bom-game", time.Minute)})
+	outsider.until(t, "welcome")
+	h := outsider.until(t, "hall")
+	seen := 0
+	for _, p := range h["players"].([]any) {
+		if p.(map[string]any)["room"] == code {
+			seen++
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("sảnh phải thấy 2 người trong phòng %s, thấy %d", code, seen)
+	}
+}
+
+func TestEndToEndBadJSONAndUnknownType(t *testing.T) {
+	a := newTestAuth(t)
+	ts, _ := startServer(t, a)
+	base := "ws" + strings.TrimPrefix(ts.URL, "http")
+	c := dialWS(t, base)
+	c.sendJSON(t, map[string]any{"t": "auth", "token": a.token(t, 21, "access", "bom-game", time.Minute)})
+	c.until(t, "welcome")
+	c.sendMasked(t, opText, []byte("{nope"))
+	if m := c.until(t, "error"); m["code"] != "bad_json" {
+		t.Fatalf("muốn bad_json: %v", m)
+	}
+	c.sendJSON(t, map[string]any{"t": "xyz"})
+	if m := c.until(t, "error"); m["code"] != "unknown_type" {
+		t.Fatalf("muốn unknown_type: %v", m)
+	}
+	c.sendJSON(t, map[string]any{"t": "ping"})
+	c.until(t, "pong")
+}
+
+func TestCleanText(t *testing.T) {
+	if got := cleanText("  a\x01b  ", 10); got != "ab" {
+		t.Fatalf("cleanText: %q", got)
+	}
+	if got := cleanText("ăâđêôơư", 3); got != "ăâđ" {
+		t.Fatalf("cắt theo ký tự: %q", got)
+	}
+}

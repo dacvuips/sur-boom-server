@@ -3,6 +3,7 @@
 #   /client/files/*   -> gói .pck phát thẳng từ đĩa (Range, cache bất biến). Trước khi phát, forward_auth hỏi account:
 #                        core-*.pck công khai (để hiện màn đăng nhập), gói còn lại phải có token tải gói.
 #   /download/*       -> APK launcher
+#   /ws              -> server phòng realtime (rooms:8090)
 #   /internal/*       -> chặn (chỉ dùng trong mạng Swarm)
 #   mọi đường khác     -> bản Web + trang giới thiệu (service web)
 # SITE_ADDR: tên miền (public, tự có HTTPS) | :80 (proxy — đã có Nginx/Traefik phía trước lo TLS) | :8088 (máy dev).
@@ -39,6 +40,12 @@
 		encode zstd gzip
 		reverse_proxy account:8080 {
 			health_uri /healthz
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+	# Sảnh / phòng / trận realtime (rooms/). Caddy tự chuyển tiếp nâng cấp WebSocket.
+	handle /ws {
+		reverse_proxy rooms:8090 {
 			header_up X-Forwarded-For {client_ip}
 		}
 	}

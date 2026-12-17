@@ -3,6 +3,7 @@
 #   BOM_DIR      thư mục trên VPS (/opt/bom): stack.env, secrets/, client/ (gói .pck + manifest), download/ (APK)
 #   HUB          tài khoản Docker Hub
 #   ACCOUNT_TAG  <HUB>/bom-account:<TAG>   (repo bom-godot-server build)
+#   ROOMS_TAG    <HUB>/bom-rooms:<TAG>     (repo bom-godot-server/rooms build)
 #   WEB_TAG      <HUB>/bom-web:<TAG>       (repo game bom-godot build: bản Web + trang giới thiệu)
 #   H_<TÊN>      mã băm nội dung file secret/config: Swarm không sửa secret tại chỗ, đổi nội dung = tên mới
 #
@@ -56,6 +57,20 @@ services:
       update_config: { order: start-first, failure_action: rollback, monitor: 20s }
       rollback_config: { order: start-first }
       resources: { limits: { memory: 512M } }
+
+  rooms:
+    image: ${HUB}/bom-rooms:${ROOMS_TAG:-latest}
+    env_file: [ "${BOM_DIR}/stack.env" ]   # JWT_PUBLIC_KEYS (khóa công khai), JWT_ISSUER, JWT_AUDIENCE
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+    secrets: [database_url]
+    networks: [edge, backend]
+    deploy:
+      replicas: 1   # trạng thái phòng/trận ở RAM: nhiều bản thì người trong một phòng có thể rơi vào bản khác
+      placement: *main-node
+      restart_policy: { condition: any, delay: 3s }
+      update_config: { order: stop-first, failure_action: rollback }
+      resources: { limits: { memory: 256M } }
 
   web:
     image: ${HUB}/bom-web:${WEB_TAG}
