@@ -82,7 +82,79 @@ func guardProfile(old, sent map[string]any, elapsed time.Duration, gm bool) (map
 		}
 		out[field] = int64(kept)
 	}
+	vs = append(vs, guardItems(old, sent, out, mins)...)
 	return out, vs
+}
+
+// Đồ do server giữ (Siêu Thị / Chợ: shop.go, market.go) — game gửi hồ sơ lên không thêm được đồ:
+//
+//	owned : luôn giữ bản của server (game không thêm / bớt được đồ trang trí)
+//	stock : chỉ giảm (dùng trong trận, xoá) hoặc tăng ít (nhặt Kính soi / Phi tiêu / Lò xo trong trận) — stockBase + stockPerMin * phút mỗi loại
+//	equip : chỉ mặc được món đang có (owned); món không có -> bỏ mặc
+const (
+	stockBase   = 6
+	stockPerMin = 3
+)
+
+func guardItems(old, sent, out map[string]any, mins float64) []violation {
+	var vs []violation
+	oldOwned, _ := old["owned"].([]any)
+	if oldOwned == nil {
+		oldOwned = []any{}
+	}
+	have := map[string]bool{}
+	for _, v := range oldOwned {
+		if s, ok := v.(string); ok {
+			have[s] = true
+		}
+	}
+	if arr, ok := sent["owned"].([]any); ok {
+		for _, v := range arr {
+			if s, ok := v.(string); !ok || !have[s] {
+				vs = append(vs, violation{Field: "owned", Sent: v})
+				break
+			}
+		}
+	}
+	out["owned"] = oldOwned
+
+	oldStock, _ := old["stock"].(map[string]any)
+	if st, ok := sent["stock"].(map[string]any); ok {
+		kept := make(map[string]any, len(st))
+		lim := stockBase + stockPerMin*mins
+		for k, raw := range st {
+			prev, _ := num(oldStock[k])
+			v, ok := num(raw)
+			if !ok || v < 0 || v != math.Trunc(v) {
+				v = prev
+			}
+			if v > prev+lim {
+				vs = append(vs, violation{Field: "stock." + k, Old: prev, Sent: raw, Kept: prev + math.Floor(lim)})
+				v = prev + math.Floor(lim)
+			}
+			if _, known := shopCatalog.byStock[k]; !known && v > prev {
+				v = prev
+			}
+			kept[k] = int64(v)
+		}
+		out["stock"] = kept
+	} else if _, present := sent["stock"]; present || oldStock != nil {
+		out["stock"] = oldStock
+	}
+
+	if eq, ok := sent["equip"].(map[string]any); ok {
+		kept := make(map[string]any, len(eq))
+		for k, v := range eq {
+			if s, ok := v.(string); ok && !have[s] {
+				vs = append(vs, violation{Field: "equip." + k, Sent: v})
+				kept[k] = nil
+				continue
+			}
+			kept[k] = v
+		}
+		out["equip"] = kept
+	}
+	return vs
 }
 
 func num(v any) (float64, bool) {

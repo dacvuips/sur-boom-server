@@ -49,6 +49,21 @@ func (p pgNamer) Nickname(ctx context.Context, id int64) (string, error) {
 	return n, err
 }
 
+// Gatekeeper (tùy chọn, có khi có DATABASE_URL): token cấp trước lần đăng nhập mới nhất (session_epoch)
+// hoặc tài khoản bị khóa thì không cho vào — kể cả khi server phòng vừa khởi động lại, máy cũ không đá được máy mới.
+type Gatekeeper interface {
+	Allowed(ctx context.Context, id int64, issued time.Time) (bool, error)
+}
+
+func (p pgNamer) Allowed(ctx context.Context, id int64, issued time.Time) (bool, error) {
+	var epoch time.Time
+	var status string
+	if err := p.pool.QueryRow(ctx, `SELECT session_epoch, status FROM accounts WHERE id = $1`, id).Scan(&epoch, &status); err != nil {
+		return false, err
+	}
+	return status == "active" && !issued.Before(epoch.Truncate(time.Second)), nil
+}
+
 type fallbackNamer struct{}
 
 func (fallbackNamer) Nickname(context.Context, int64) (string, error) { return "", nil }
@@ -58,21 +73,27 @@ type server struct {
 	v       verifier
 	names   Namer
 	origins map[string]bool
+	market  *MarketRelay // chợ / ví realtime (market.go)
+	// MATCHD_SECRET: khóa dùng chung với matchd (trận theo luật game); rỗng = tắt /matchd
+	matchdSecret string
+	world        *WorldRelay // bản đồ lớn chơi chung (world.go)
 }
 
 type inMsg struct {
-	T     string  `json:"t"`
-	Token string  `json:"token"`
-	X     float64 `json:"x"`
-	Y     float64 `json:"y"`
-	Text  string  `json:"text"`
-	Code  string  `json:"code"`
-	Title string  `json:"title"`
-	Mode  string  `json:"mode"`
-	Map   string  `json:"map"`
-	Max   int     `json:"max"`
-	DX    int     `json:"dx"`
-	DY    int     `json:"dy"`
+	T     string            `json:"t"`
+	Token string            `json:"token"`
+	X     float64           `json:"x"`
+	Y     float64           `json:"y"`
+	Text  string            `json:"text"`
+	Code  string            `json:"code"`
+	Title string            `json:"title"`
+	Mode  string            `json:"mode"`
+	Map   string            `json:"map"`
+	Max   int               `json:"max"`
+	DX    int               `json:"dx"`
+	DY    int               `json:"dy"`
+	Look  map[string]string `json:"look"`
+	Inp   map[string]any    `json:"inp"`
 }
 
 func (s *server) nameOf(ctx context.Context, id int64) string {
@@ -107,14 +128,27 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(conn, "auth", "need_auth")
 		return
 	}
-	id, err := s.v.accountID(auth.Token)
+	id, iat, err := s.v.access(auth.Token)
 	if err != nil {
 		writeErr(conn, "auth", "unauthorized")
 		return
 	}
+	if g, ok := s.names.(Gatekeeper); ok {
+		if okk, err := g.Allowed(r.Context(), id, iat); err == nil && !okk {
+			writeErr(conn, "auth", "replaced") // đã đăng nhập ở máy khác (hoặc bị khóa)
+			return
+		}
+	}
 	sess := NewSession(id, s.nameOf(r.Context(), id))
-	s.hub.Connect(sess)
+	sess.Issued = iat
+	if !s.hub.Connect(sess) {
+		writeErr(conn, "auth", "replaced")
+		return
+	}
 	defer s.hub.Disconnect(sess)
+	if s.world != nil {
+		defer s.world.Leave(sess) // ngắt kết nối: rời bản đồ lớn
+	}
 
 	go s.writeLoop(conn, sess, done)
 
@@ -150,6 +184,9 @@ func (s *server) writeLoop(conn *wsConn, sess *Session, done <-chan struct{}) {
 				return
 			}
 		case <-sess.Kicked():
+			if s.hub.Replaced(sess) { // báo máy cũ trước khi ngắt: client thôi nối lại và về màn đăng nhập
+				conn.writeText([]byte(`{"t":"kicked","reason":"other_device"}`))
+			}
 			conn.close() // ngắt: đăng nhập ở máy khác hoặc đọc chậm
 			return
 		case <-done:
@@ -172,6 +209,9 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 	case "move":
 		s.hub.SetPos(sess, m.X, m.Y)
 		return
+	case "look":
+		s.hub.SetLook(sess, m.Look)
+		return
 	case "chat":
 		err = s.hub.Chat(sess, m.Text, time.Now())
 	case "room_create":
@@ -184,7 +224,28 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 		err = s.hub.StartMatch(sess)
 	case "input":
 		err = s.hub.Input(sess, m.DX, m.DY)
+	case "minput": // lệnh trong trận theo luật game (matchd)
+		err = s.hub.MatchInput(sess, m.Inp)
+	case "market_sub": // mở Chợ: nhận tin món mới / đã bán
+		if s.market == nil {
+			err = codeErr("no_market")
+			break
+		}
+		s.market.Sub(sess)
+		s.hub.Send(sess, map[string]any{"t": "market_sub", "ok": true})
+		return
+	case "market_unsub":
+		if s.market != nil {
+			s.market.Unsub(sess)
+		}
+		return
 	default:
+		if s.world != nil {
+			if ok, e := s.world.Dispatch(sess, m.T, raw); ok { // world_join / world_input / world_leave
+				err = e
+				break
+			}
+		}
 		err = codeErr("unknown_type")
 	}
 	if err != nil {
@@ -211,6 +272,8 @@ func main() {
 		}
 	}
 
+	hub := NewHub(time.Now().UnixNano())
+	market := NewMarketRelay(hub)
 	var names Namer = fallbackNamer{}
 	if dsn := env("DATABASE_URL", ""); dsn != "" {
 		pool, err := pgxpool.New(context.Background(), dsn)
@@ -218,9 +281,10 @@ func main() {
 			log.Fatalf("DATABASE_URL: %v", err)
 		}
 		names = pgNamer{pool}
+		go listenMarket(context.Background(), pool, market) // tin chợ / ví từ server tài khoản (pg_notify)
 	}
 
-	s := &server{hub: NewHub(time.Now().UnixNano()), v: v, names: names, origins: origins}
+	s := &server{hub: hub, v: v, names: names, origins: origins, market: market, matchdSecret: env("MATCHD_SECRET", ""), world: NewWorldRelay(hub)}
 	go func() {
 		t := time.NewTicker(tickInterval)
 		defer t.Stop()
@@ -232,6 +296,8 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /ws", s.serveWS)
+	mux.HandleFunc("GET /matchd", s.serveMatchd) // nội bộ: Caddy không chuyển tiếp đường này
+	mux.HandleFunc("GET /worldd", s.serveWorldd) // nội bộ: bản đồ lớn chơi chung (world.go)
 	srv := &http.Server{Addr: env("ROOMS_ADDR", ":8090"), Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("rooms: lắng nghe %s", srv.Addr)
 	log.Fatal(srv.ListenAndServe())

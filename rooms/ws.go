@@ -33,9 +33,10 @@ var errProtocol = errors.New("ws: sai giao thức")
 
 // wsConn: một kết nối đã nâng cấp. Ghi được từ nhiều goroutine (có khóa).
 type wsConn struct {
-	c   net.Conn
-	br  *bufio.Reader
-	wmu sync.Mutex
+	c     net.Conn
+	br    *bufio.Reader
+	wmu   sync.Mutex
+	limit int // cỡ tin tối đa nhận được; 0 = maxMessage
 }
 
 // wsUpgrade kiểm tra yêu cầu nâng cấp, trả 101 và nhận kết nối TCP từ http.Hijacker.
@@ -139,7 +140,11 @@ func (w *wsConn) readFrame() (byte, []byte, error) {
 		}
 		n = binary.BigEndian.Uint64(b[:])
 	}
-	if n > maxMessage {
+	lim := uint64(maxMessage)
+	if w.limit > 0 {
+		lim = uint64(w.limit)
+	}
+	if n > lim {
 		return 0, nil, errProtocol
 	}
 	var mask [4]byte

@@ -35,7 +35,7 @@ var (
 )
 
 // Số phiên (thiết bị) đăng nhập cùng lúc tối đa của 1 tài khoản; đăng nhập thêm thì phiên cũ nhất bị thu hồi.
-const maxSessions = 5
+const maxSessions = 5 // số phiên làm mới tối đa (đăng nhập mới luôn đá hết phiên cũ — xem issue)
 
 type accountRow struct {
 	ID                int64
@@ -45,6 +45,7 @@ type accountRow struct {
 	Character         string
 	Status            string
 	PasswordChangedAt time.Time
+	SessionEpoch      time.Time
 }
 
 type accountView struct {
@@ -61,11 +62,11 @@ type sessionResp struct {
 	Account      accountView `json:"account"`
 }
 
-const accountCols = `id, username, password_hash, nickname, character, status, password_changed_at`
+const accountCols = `id, username, password_hash, nickname, character, status, password_changed_at, session_epoch`
 
 func scanAccount(row pgx.Row) (accountRow, error) {
 	var a accountRow
-	err := row.Scan(&a.ID, &a.Username, &a.PasswordHash, &a.Nickname, &a.Character, &a.Status, &a.PasswordChangedAt)
+	err := row.Scan(&a.ID, &a.Username, &a.PasswordHash, &a.Nickname, &a.Character, &a.Status, &a.PasswordChangedAt, &a.SessionEpoch)
 	return a, err
 }
 
@@ -188,6 +189,9 @@ func (s *server) requireAccount(r *http.Request) (accountRow, error) {
 		return accountRow{}, err
 	}
 	// Đổi mật khẩu -> mọi access token cấp trước đó hết hiệu lực (iat chính xác tới giây).
+	if issuedAt.Before(a.SessionEpoch.Truncate(time.Second)) { // đăng nhập ở máy khác sau khi token này được cấp
+		return accountRow{}, errUnauthorized
+	}
 	if issuedAt.Before(a.PasswordChangedAt.Truncate(time.Second)) {
 		return accountRow{}, errUnauthorized
 	}
@@ -198,15 +202,25 @@ func (s *server) requireAccount(r *http.Request) (accountRow, error) {
 }
 
 // issue tạo phiên mới: refresh token (lưu HMAC) + access token. Giữ tối đa maxSessions phiên còn hiệu lực.
-func (s *server) issue(ctx context.Context, a accountRow, r *http.Request) (sessionResp, error) {
+// issue cấp phiên mới. login = true (đăng nhập / đăng ký): một tài khoản chỉ chơi trên một máy —
+// mọi phiên và access token cũ bị huỷ. Phiên bị xoá (không đánh dấu thu hồi) để máy cũ không bị coi là
+// "tái sử dụng refresh token" (dấu hiệu bị đánh cắp) và làm thu hồi cả phiên máy mới.
+func (s *server) issue(ctx context.Context, a accountRow, r *http.Request, login bool) (sessionResp, error) {
 	refresh, err := randomToken()
 	if err != nil {
 		return sessionResp{}, err
 	}
 	ip := clientIP(r, s.cfg.TrustProxy)
+	now := time.Now()
 	if _, err = s.db.Exec(ctx, `INSERT INTO sessions(account_id, token_hash, expires_at, ip, user_agent) VALUES ($1,$2,$3,$4,$5)`,
-		a.ID, s.keys.tokenHash(refresh), time.Now().Add(s.cfg.RefreshTTL), ip, userAgent(r)); err != nil {
+		a.ID, s.keys.tokenHash(refresh), now.Add(s.cfg.RefreshTTL), ip, userAgent(r)); err != nil {
 		return sessionResp{}, err
+	}
+	if login {
+		if _, err := s.db.Exec(ctx, `UPDATE accounts SET session_epoch=$2 WHERE id=$1`, a.ID, now); err != nil {
+			return sessionResp{}, err
+		}
+		_, _ = s.db.Exec(ctx, `DELETE FROM sessions WHERE account_id=$1 AND token_hash<>$2`, a.ID, s.keys.tokenHash(refresh))
 	}
 	_, _ = s.db.Exec(ctx, `UPDATE sessions SET revoked_at=now() WHERE id IN (
 		SELECT id FROM sessions WHERE account_id=$1 AND revoked_at IS NULL AND expires_at > now()
@@ -279,7 +293,7 @@ func (s *server) handleRegister(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.logLogin(r.Context(), a.ID, true, "password", r)
-	resp, err := s.issue(r.Context(), a, r)
+	resp, err := s.issue(r.Context(), a, r, true)
 	if err != nil {
 		return err
 	}
@@ -324,7 +338,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	s.logLogin(r.Context(), a.ID, true, "password", r)
-	resp, err := s.issue(r.Context(), a, r)
+	resp, err := s.issue(r.Context(), a, r, true)
 	if err != nil {
 		return err
 	}
@@ -387,7 +401,7 @@ func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) error {
 		return errBanned
 	}
 	s.logLogin(ctx, a.ID, true, "refresh", r)
-	resp, err := s.issue(ctx, a, r)
+	resp, err := s.issue(ctx, a, r, false)
 	if err != nil {
 		return err
 	}

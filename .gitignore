@@ -4,3 +4,5 @@ deploy/deploy.env
 *.pem
 *.key
 account/account
+rooms/rooms
+*.exe

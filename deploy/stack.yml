@@ -72,6 +72,20 @@ services:
       update_config: { order: stop-first, failure_action: rollback }
       resources: { limits: { memory: 256M } }
 
+  # trọng tài trận chơi chung (Godot không giao diện, engine.gd của game); tự nối vào rooms:8090/matchd bằng MATCHD_SECRET.
+  # Gói nội dung = chính thư mục gói server phát cho người chơi (chỉ đọc). Không mở cổng, không tới được Postgres.
+  matchd:
+    image: ${HUB}/bom-matchd:${MATCHD_TAG:-latest}
+    env_file: [ "${BOM_DIR}/stack.env" ]   # MATCHD_SECRET
+    volumes: [ "${BOM_DIR}/client/files:/packs:ro" ]
+    networks: [edge]
+    deploy:
+      replicas: 1   # rooms giữ một đường nối matchd; bản nối sau thay bản trước
+      placement: *main-node
+      restart_policy: { condition: any, delay: 3s }
+      update_config: { order: stop-first, failure_action: rollback }
+      resources: { limits: { memory: 384M } }
+
   web:
     image: ${HUB}/bom-web:${WEB_TAG}
     networks: [edge]

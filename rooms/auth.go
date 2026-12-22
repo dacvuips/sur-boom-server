@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -47,6 +48,12 @@ type verifier struct {
 
 // accountID kiểm tra chữ ký (EdDSA, theo kid), iss, aud, typ = "access", hạn; trả id tài khoản.
 func (v verifier) accountID(tok string) (int64, error) {
+	id, _, err := v.access(tok)
+	return id, err
+}
+
+// access như accountID, trả thêm thời điểm cấp token (iat) để biết máy nào đăng nhập sau.
+func (v verifier) access(tok string) (int64, time.Time, error) {
 	t, err := jwt.Parse(tok, func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
 		if pub, ok := v.keys[kid]; ok {
@@ -60,16 +67,20 @@ func (v verifier) accountID(tok string) (int64, error) {
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt())
 	if err != nil || !t.Valid {
-		return 0, errUnauthorized
+		return 0, time.Time{}, errUnauthorized
 	}
 	claims, _ := t.Claims.(jwt.MapClaims)
 	if claims["typ"] != "access" {
-		return 0, errUnauthorized
+		return 0, time.Time{}, errUnauthorized
 	}
 	sub, _ := claims["sub"].(string)
 	id, err := strconv.ParseInt(sub, 10, 64)
 	if err != nil || id <= 0 {
-		return 0, errUnauthorized
+		return 0, time.Time{}, errUnauthorized
 	}
-	return id, nil
+	var iat time.Time
+	if d, err := claims.GetIssuedAt(); err == nil && d != nil {
+		iat = d.Time
+	}
+	return id, iat, nil
 }

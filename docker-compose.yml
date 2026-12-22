@@ -44,6 +44,21 @@ services:
     networks: [edge]
     restart: unless-stopped
 
+  rooms:   # sảnh / phòng / trận realtime (rooms/), Caddy chuyển /ws tới đây
+    build: ./rooms
+    environment:
+      JWT_PUBLIC_KEYS: ${JWT_PUBLIC_KEYS:?thiếu JWT_PUBLIC_KEYS trong .env (khóa công khai của JWT_PRIVATE_KEY)}
+      JWT_ISSUER: ${JWT_ISSUER:-bom-account}
+      DATABASE_URL: postgres://bom:${DB_PASSWORD}@postgres:5432/bom?sslmode=disable
+      ROOMS_ORIGINS: http://localhost:8088,http://127.0.0.1:8088
+      MATCHD_SECRET: ${MATCHD_SECRET:-}
+    # máy dev: mở cổng để chạy matchd từ Godot trên máy (godot --headless -- --matchd --rooms-url=ws://127.0.0.1:8090/matchd)
+    ports: ["127.0.0.1:8090:8090"]
+    networks: [backend, edge]
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+
   caddy:
     image: caddy:2.8-alpine
     environment:
@@ -55,7 +70,7 @@ services:
       - ${DOWNLOAD_DIR_HOST:-../bom-godot/build/download}:/srv/download:ro
     networks: [edge]
     restart: unless-stopped
-    depends_on: [account, web]
+    depends_on: [account, web, rooms]
 
 networks:
   backend:

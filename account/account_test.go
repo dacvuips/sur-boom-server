@@ -103,7 +103,7 @@ func TestPackAuthz(t *testing.T) {
 func TestGuardProfile(t *testing.T) {
 	old := map[string]any{"coins": 1000.0, "xu": 10.0, "cash": 50.0, "level": 5.0, "rp": 1200.0, "owned": []any{"a"}}
 	// Lưu bình thường sau 2 phút: giữ nguyên.
-	sent := map[string]any{"coins": 2500.0, "xu": 20.0, "cash": 40.0, "level": 6.0, "rp": 1230.0, "owned": []any{"a", "b"}}
+	sent := map[string]any{"coins": 2500.0, "xu": 20.0, "cash": 40.0, "level": 6.0, "rp": 1230.0, "owned": []any{"a"}}
 	out, vs := guardProfile(old, sent, 2*time.Minute, false)
 	if len(vs) != 0 || out["coins"] != int64(2500) || out["cash"] != int64(40) {
 		t.Fatalf("lưu hợp lệ bị cắt: %v %v", vs, out)

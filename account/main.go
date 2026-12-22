@@ -24,6 +24,7 @@ type server struct {
 	regRL    *rateLimiter // đăng ký theo IP
 	userRL   *rateLimiter // đăng nhập theo tên tài khoản (chống dò mật khẩu từ nhiều IP)
 	saveRL   *rateLimiter // lưu hồ sơ theo tài khoản
+	shopRL   *rateLimiter // mua / bán / chợ theo tài khoản
 	manifest manifestCache
 }
 
@@ -58,7 +59,9 @@ func main() {
 		regRL:  newRateLimiter(5, 5),
 		userRL: newRateLimiter(10, 5),
 		saveRL: newRateLimiter(30, 10),
+		shopRL: newRateLimiter(120, 30),
 	}
+	go s.expireLoop(ctx)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
@@ -70,6 +73,17 @@ func main() {
 	mux.HandleFunc("POST /v1/account/identity", wrap(s.handleIdentity))
 	mux.HandleFunc("GET /v1/profile", wrap(s.handleGetProfile))
 	mux.HandleFunc("PUT /v1/profile", wrap(s.handlePutProfile))
+	// Siêu Thị / ví / Chợ: server giữ tiền và đồ (shop.go, market.go)
+	mux.HandleFunc("POST /v1/shop/buy", wrap(s.handleShopBuy))
+	mux.HandleFunc("POST /v1/shop/sell", wrap(s.handleShopSell))
+	mux.HandleFunc("POST /v1/wallet/exchange", wrap(s.handleExchange))
+	mux.HandleFunc("POST /v1/wallet/topup", wrap(s.handleTopup))
+	mux.HandleFunc("GET /v1/market", wrap(s.handleMarket))
+	mux.HandleFunc("POST /v1/market/post", wrap(s.handleMarketPost))
+	mux.HandleFunc("POST /v1/market/cancel", wrap(s.handleMarketCancel))
+	mux.HandleFunc("POST /v1/market/buy", wrap(s.handleMarketBuy))
+	mux.HandleFunc("POST /v1/market/claim", wrap(s.handleMarketClaim))
+	mux.HandleFunc("POST /v1/market/title", wrap(s.handleMarketTitle))
 	mux.HandleFunc("POST /v1/client/pack-token", wrap(s.handlePackToken))
 	if cfg.ClientDir != "" {
 		mux.HandleFunc("GET /v1/client/manifest", wrap(s.handleClientManifest))

@@ -22,15 +22,17 @@ running_tag() {
 ACCOUNT_TAG="$(running_tag account)"; ACCOUNT_TAG="${ACCOUNT_TAG:-latest}"
 WEB_TAG="$(running_tag web)"; WEB_TAG="${WEB_TAG:-latest}"
 ROOMS_TAG="$(running_tag rooms)"; ROOMS_TAG="${ROOMS_TAG:-latest}"
+MATCHD_TAG="$(running_tag matchd)"; MATCHD_TAG="${MATCHD_TAG:-latest}"
 for a in "$@"; do
 	case "$a" in
 		account=*) ACCOUNT_TAG="${a#account=}" ;;
 		web=*) WEB_TAG="${a#web=}" ;;
 		rooms=*) ROOMS_TAG="${a#rooms=}" ;;
+		matchd=*) MATCHD_TAG="${a#matchd=}" ;;
 		*) echo "Tham số không hợp lệ: $a (account=<TAG> | web=<TAG>)" >&2; exit 1 ;;
 	esac
 done
-for t in "$ACCOUNT_TAG" "$WEB_TAG" "$ROOMS_TAG" "$HUB"; do
+for t in "$ACCOUNT_TAG" "$WEB_TAG" "$ROOMS_TAG" "$MATCHD_TAG" "$HUB"; do
 	[[ "$t" =~ ^[A-Za-z0-9_.-]{1,128}$ ]] || { echo "Giá trị không hợp lệ: $t" >&2; exit 1; }
 done
 
@@ -76,7 +78,7 @@ export EXTRA_TRUSTED_PROXIES="$(grep -E '^EXTRA_TRUSTED_PROXIES=' stack.env | cu
 echo "== Cổng vào: $EDGE ($DOMAIN)"
 
 h() { sha256sum "$1" | cut -c1-12; }
-export BOM_DIR="$dir" HUB ACCOUNT_TAG WEB_TAG ROOMS_TAG
+export BOM_DIR="$dir" HUB ACCOUNT_TAG WEB_TAG ROOMS_TAG MATCHD_TAG
 export H_CADDYFILE="$(h deploy/Caddyfile)"
 for f in secrets/*; do
 	n="$(basename "$f" | tr '[:lower:]' '[:upper:]')"

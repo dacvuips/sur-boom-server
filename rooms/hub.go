@@ -57,6 +57,9 @@ type Session struct {
 	kicked   chan struct{}
 	kickOnce sync.Once
 	lastChat time.Time
+	Look     map[string]string // ngoại hình trong sảnh: "char" + đồ đang mặc (slot -> mã món), do client gửi
+	Issued   time.Time         // iat của access token; máy đăng nhập sau có iat mới hơn
+	replaced bool              // bị máy khác (cùng tài khoản) đăng nhập đè
 }
 
 func NewSession(id int64, name string) *Session {
@@ -71,6 +74,13 @@ func (s *Session) Kicked() <-chan struct{} { return s.kicked }
 
 func (s *Session) kick() { s.kickOnce.Do(func() { close(s.kicked) }) }
 
+// Replaced: phiên bị ngắt vì cùng tài khoản vừa vào từ máy khác (đọc sau khi Kicked đóng).
+func (h *Hub) Replaced(s *Session) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return s.replaced
+}
+
 // Room: một phòng chờ/đang chơi. Host là người tạo hoặc người được chuyển quyền khi host rời phòng.
 type Room struct {
 	Code    string
@@ -82,6 +92,10 @@ type Room struct {
 	Members []*Session
 	Playing bool
 	match   *match
+	// trận theo luật game (matchd): mã trận, chỗ của từng người
+	netMatch bool
+	mid      string
+	slots    map[int64]int
 }
 
 type Hub struct {
@@ -91,10 +105,13 @@ type Hub struct {
 	rng       *rand.Rand
 	hallDirty bool
 	tickCount int
+	engine    EngineLink // matchd (nil = chưa nối: dùng trận thử đơn giản)
+	matchSeq  int
+	latest    map[int64]time.Time // iat mới nhất đã vào của mỗi tài khoản: token cũ hơn = máy cũ, không cho nối lại
 }
 
 func NewHub(seed int64) *Hub {
-	return &Hub{sessions: map[int64]*Session{}, rooms: map[string]*Room{}, rng: rand.New(rand.NewSource(seed))}
+	return &Hub{sessions: map[int64]*Session{}, rooms: map[string]*Room{}, rng: rand.New(rand.NewSource(seed)), latest: map[int64]time.Time{}}
 }
 
 // ---------------------------------------------------------------- gửi tin
@@ -135,16 +152,26 @@ func (h *Hub) broadcastLocked(to []*Session, v any) {
 // ---------------------------------------------------------------- kết nối
 
 // Connect đăng ký phiên. Cùng tài khoản đăng nhập lần nữa: phiên cũ bị ngắt và rời phòng (một người một sảnh).
-func (h *Hub) Connect(s *Session) {
+// Trả false (không nhận) khi token cấp trước lần vào mới nhất của tài khoản: máy cũ đã bị máy khác đăng nhập đè,
+// không được nối lại để đá ngược máy mới.
+func (h *Hub) Connect(s *Session) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if last, ok := h.latest[s.ID]; ok && s.Issued.Before(last) {
+		return false
+	}
+	if s.Issued.After(h.latest[s.ID]) {
+		h.latest[s.ID] = s.Issued
+	}
 	if old := h.sessions[s.ID]; old != nil && old != s {
 		h.leaveLocked(old)
+		old.replaced = true
 		old.kick()
 	}
 	h.sessions[s.ID] = s
 	h.sendLocked(s, map[string]any{"t": "welcome", "id": s.ID, "name": s.Name})
 	h.hallDirty = true
+	return true
 }
 
 // Disconnect gỡ phiên khỏi sảnh/phòng khi kết nối đóng.
@@ -202,7 +229,7 @@ func (h *Hub) hallSnapshotLocked() map[string]any {
 		if s.Room != nil {
 			code = s.Room.Code
 		}
-		players = append(players, map[string]any{"id": s.ID, "name": s.Name, "x": round2(s.X), "y": round2(s.Y), "room": code})
+		players = append(players, map[string]any{"id": s.ID, "name": s.Name, "x": round4(s.X), "y": round4(s.Y), "room": code, "look": s.Look})
 	}
 	rooms := make([]map[string]any, 0, len(h.rooms))
 	for _, r := range h.rooms {
@@ -221,7 +248,7 @@ func roomSummary(r *Room) map[string]any {
 func (h *Hub) roomStateLocked(r *Room) map[string]any {
 	members := make([]map[string]any, 0, len(r.Members))
 	for _, m := range r.Members {
-		members = append(members, map[string]any{"id": m.ID, "name": m.Name, "host": m.ID == r.Host})
+		members = append(members, map[string]any{"id": m.ID, "name": m.Name, "host": m.ID == r.Host, "char": m.Look["char"]})
 	}
 	st := roomSummary(r)
 	st["members"] = members
@@ -324,9 +351,17 @@ func (h *Hub) leaveLocked(s *Session) {
 	if r.match != nil {
 		r.match.drop(s.ID)
 	}
+	if slot, ok := r.slots[s.ID]; ok && r.netMatch && h.engine != nil { // rời giữa trận: bỏ cuộc (matchd loại người đó)
+		h.engine.Send(map[string]any{"t": "leave", "mid": r.mid, "slot": slot})
+		delete(r.slots, s.ID)
+	}
 	if len(r.Members) == 0 {
 		delete(h.rooms, r.Code)
+		if r.netMatch && h.engine != nil {
+			h.engine.Send(map[string]any{"t": "close", "mid": r.mid})
+		}
 		r.Playing = false
+		r.netMatch = false
 		r.match = nil
 		return
 	}
@@ -352,6 +387,9 @@ func (h *Hub) StartMatch(s *Session) error {
 	}
 	if len(r.Members) == 0 {
 		return errNoPlayers
+	}
+	if h.engine != nil { // có matchd: trận theo đúng luật game
+		return h.startNetMatchLocked(r)
 	}
 	r.match = newMatch(r.Members)
 	r.Playing = true
@@ -404,6 +442,43 @@ func (h *Hub) Tick(dt float64) {
 func clamp01(v float64) float64 { return math.Max(0, math.Min(1, v)) }
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
+
+// round4: vị trí sảnh (bản đồ 150×150 ô: 0,0001 ≈ 0,6 px), đủ mịn để đi lại không giật.
+func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+const (
+	maxLookKeys = 16
+	maxLookLen  = 40
+)
+
+func lookToken(s string) bool {
+	if s == "" || len(s) > maxLookLen {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// SetLook lưu ngoại hình (chỉ để hiển thị, không ảnh hưởng luật chơi). Khóa/giá trị lạ bị bỏ qua.
+func (h *Hub) SetLook(s *Session, look map[string]string) {
+	clean := make(map[string]string, len(look))
+	for k, v := range look {
+		if len(clean) >= maxLookKeys {
+			break
+		}
+		if lookToken(k) && lookToken(v) {
+			clean[k] = v
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s.Look = clean
+	h.hallDirty = true
+}
 
 // cleanText: bỏ ký tự điều khiển, gọn khoảng trắng, cắt theo số ký tự (không cắt giữa ký tự UTF-8).
 func cleanText(s string, maxRunes int) string {

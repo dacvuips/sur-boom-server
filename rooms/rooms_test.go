@@ -613,3 +613,122 @@ func TestCleanText(t *testing.T) {
 		t.Fatalf("cắt theo ký tự: %q", got)
 	}
 }
+
+// Máy cũ (token cấp trước) bị đá thì nhận "replaced" và không nối lại được để đá ngược máy mới.
+func TestOldDeviceCannotKickNewer(t *testing.T) {
+	h := NewHub(1)
+	t0 := time.Unix(1_800_000_000, 0)
+	old := NewSession(9, "A")
+	old.Issued = t0
+	if !h.Connect(old) {
+		t.Fatal("máy đầu tiên phải vào được")
+	}
+	newer := NewSession(9, "A")
+	newer.Issued = t0.Add(time.Minute)
+	if !h.Connect(newer) {
+		t.Fatal("máy đăng nhập sau phải vào được")
+	}
+	if !h.Replaced(old) {
+		t.Fatal("máy cũ phải được đánh dấu bị đăng nhập đè")
+	}
+	again := NewSession(9, "A")
+	again.Issued = t0 // máy cũ tự nối lại bằng token cũ
+	if h.Connect(again) {
+		t.Fatal("token cũ không được nối lại")
+	}
+	select {
+	case <-newer.Kicked():
+		t.Fatal("máy mới không được bị đá")
+	default:
+	}
+	same := NewSession(9, "A")
+	same.Issued = newer.Issued // cùng máy mới nối lại (mất mạng) vẫn được
+	if !h.Connect(same) {
+		t.Fatal("nối lại bằng token hiện tại phải được")
+	}
+}
+
+func TestLookFiltered(t *testing.T) {
+	h := NewHub(1)
+	a := NewSession(1, "A")
+	h.Connect(a)
+	h.SetLook(a, map[string]string{"char": "giot", "hat": "hat_samurai", "bad key": "x", "wing": "<script>"})
+	if a.Look["char"] != "giot" || a.Look["hat"] != "hat_samurai" || len(a.Look) != 2 {
+		t.Fatalf("look lọc sai: %v", a.Look)
+	}
+	h.SetPos(a, 0.12345, 0.5)
+	p := h.hallSnapshotLocked()["players"].([]map[string]any)[0]
+	if p["x"].(float64) != 0.1235 || p["look"].(map[string]string)["char"] != "giot" {
+		t.Fatalf("sảnh phải có vị trí 4 chữ số và ngoại hình: %v", p)
+	}
+}
+
+type fakeEngine struct{ sent []map[string]any }
+
+func (f *fakeEngine) Send(v any) error {
+	b, _ := json.Marshal(v)
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	f.sent = append(f.sent, m)
+	return nil
+}
+
+// Có matchd: bắt đầu trận gửi cấu hình theo chỗ, lệnh được lọc rồi chuyển, trạng thái phát cho cả phòng.
+func TestNetMatchRelay(t *testing.T) {
+	h := NewHub(1)
+	eng := &fakeEngine{}
+	h.SetEngine(eng)
+	a, b := NewSession(1, "A"), NewSession(2, "B")
+	h.Connect(a)
+	h.Connect(b)
+	code, err := h.CreateRoom(a, "r", "normal", "beach_1", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.JoinRoom(b, code); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.StartMatch(a); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.sent) != 1 || eng.sent[0]["t"] != "create" {
+		t.Fatalf("phải gửi create cho matchd: %v", eng.sent)
+	}
+	ps := eng.sent[0]["cfg"].(map[string]any)["players"].([]any)
+	if len(ps) != 2 || ps[1].(map[string]any)["name"] != "B" {
+		t.Fatalf("cấu hình người chơi sai: %v", ps)
+	}
+	if err := h.MatchInput(b, map[string]any{"dir": "left", "bomb": true, "hack": 1, "bag": 99.0}); err != nil {
+		t.Fatal(err)
+	}
+	in := eng.sent[1]
+	inp := in["inp"].(map[string]any)
+	if in["slot"].(float64) != 1 || inp["dir"] != "left" || inp["bomb"] != true || len(inp) != 2 {
+		t.Fatalf("lệnh phải lọc và đúng chỗ: %v", in)
+	}
+	drain(a)
+	drain(b)
+	h.EngineState(h.rooms[code].mid, "AAAA")
+	if !hasMsg(b, "mstate") {
+		t.Fatal("người trong phòng phải nhận trạng thái trận")
+	}
+	h.EngineOver(h.rooms[code].mid)
+	if h.rooms[code].Playing {
+		t.Fatal("hết trận: phòng về chờ")
+	}
+}
+
+func hasMsg(s *Session, typ string) bool {
+	for {
+		select {
+		case b := <-s.out:
+			var m map[string]any
+			json.Unmarshal(b, &m)
+			if m["t"] == typ {
+				return true
+			}
+		default:
+			return false
+		}
+	}
+}

@@ -5,6 +5,7 @@
 #   bash deploy/deploy.sh account          build + push image account từ máy này rồi deploy (khi chưa dùng Actions)
 #   bash deploy/deploy.sh redeploy [account=<TAG>] [web=<TAG>]   deploy lại / quay về bản cũ
 #   bash deploy/deploy.sh rooms            build + push image rooms (sảnh/phòng realtime), cập nhật JWT_PUBLIC_KEYS rồi deploy
+#   bash deploy/deploy.sh matchd           build image matchd (repo game: SAU build_client_update.py), tạo MATCHD_SECRET rồi deploy
 #   bash deploy/deploy.sh client           đẩy gói .pck mới + manifest đã ký (repo game: build/client/)
 #   bash deploy/deploy.sh apk              đẩy APK launcher (repo game: build/download/)
 #   bash deploy/deploy.sh status | logs <service>
@@ -132,6 +133,23 @@ chmod 600 stack.env.tmp && mv stack.env.tmp stack.env
 echo "Đã cập nhật JWT_PUBLIC_KEYS (kid $kid)"
 PUB
 		ssh_ "cd '$R' && bash deploy/swarm_up.sh '$HUB' 'rooms=$tag'"
+		;;
+	matchd)
+		tag="$(date -u +%Y%m%d-%H%M)-local"
+		[ -f "$GAME/build/web/index.pck" ] || { echo "Thiếu $GAME/build/web/index.pck — chạy tools/client/build_client_update.py ở repo game" >&2; exit 1; }
+		docker build -t "$HUB/bom-matchd:$tag" -f "$GAME/docker/matchd/Dockerfile" "$GAME"
+		docker tag "$HUB/bom-matchd:$tag" "$HUB/bom-matchd:latest"
+		if [ "$HUB" = local ]; then
+			docker save "$HUB/bom-matchd:$tag" "$HUB/bom-matchd:latest" | gzip | ssh_ 'gunzip | docker load'
+		else
+			docker push "$HUB/bom-matchd:$tag"
+			docker push "$HUB/bom-matchd:latest"
+		fi
+		push_deploy_dir
+		# khóa dùng chung rooms <-> matchd: sinh NGAY TRÊN VPS một lần, không qua máy dev
+		ssh_ "cd '$R' && { grep -q '^MATCHD_SECRET=' stack.env || { printf 'MATCHD_SECRET=%s\n' \"\$(openssl rand -hex 24)\" >> stack.env; echo 'Đã tạo MATCHD_SECRET'; }; }"
+		# rooms đọc MATCHD_SECRET lúc khởi động: deploy lại cả hai
+		ssh_ "cd '$R' && bash deploy/swarm_up.sh '$HUB' 'matchd=$tag' && docker service update --force --detach bom_rooms >/dev/null"
 		;;
 	redeploy)
 		shift
