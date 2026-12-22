@@ -136,6 +136,7 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 	if g, ok := s.names.(Gatekeeper); ok {
 		if okk, err := g.Allowed(r.Context(), id, iat); err == nil && !okk {
 			writeErr(conn, "auth", "replaced") // đã đăng nhập ở máy khác (hoặc bị khóa)
+			conn.closeAndDrain(closeReplaced, "replaced")
 			return
 		}
 	}
@@ -143,6 +144,7 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 	sess.Issued = iat
 	if !s.hub.Connect(sess) {
 		writeErr(conn, "auth", "replaced")
+		conn.closeAndDrain(closeReplaced, "replaced")
 		return
 	}
 	defer s.hub.Disconnect(sess)
@@ -186,6 +188,12 @@ func (s *server) writeLoop(conn *wsConn, sess *Session, done <-chan struct{}) {
 		case <-sess.Kicked():
 			if s.hub.Replaced(sess) { // báo máy cũ trước khi ngắt: client thôi nối lại và về màn đăng nhập
 				conn.writeText([]byte(`{"t":"kicked","reason":"other_device"}`))
+				if conn.sendClose(closeReplaced, "replaced") == nil {
+					select { // vòng đọc kết thúc khi client trả khung đóng
+					case <-done:
+					case <-time.After(closeWait):
+					}
+				}
 			}
 			conn.close() // ngắt: đăng nhập ở máy khác hoặc đọc chậm
 			return

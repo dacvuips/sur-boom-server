@@ -648,6 +648,43 @@ func TestOldDeviceCannotKickNewer(t *testing.T) {
 	}
 }
 
+// Qua WebSocket thật: máy cũ phải nhận mã đóng 4001 (cả khi đang nối lẫn khi nối lại bằng token cũ).
+func TestReplacedCloseCode(t *testing.T) {
+	a := newTestAuth(t)
+	ts, h := startServer(t, a)
+	base := "ws" + strings.TrimPrefix(ts.URL, "http")
+	wantClose := func(c *testClient, what string) {
+		t.Helper()
+		for {
+			op, p, err := c.recv(3 * time.Second)
+			if err != nil {
+				t.Fatalf("%s: không nhận được khung đóng: %v", what, err)
+			}
+			if op == opClose {
+				if len(p) < 2 || int(p[0])<<8|int(p[1]) != closeReplaced {
+					t.Fatalf("%s: mã đóng sai: %v", what, p)
+				}
+				return
+			}
+		}
+	}
+	tok := a.token(t, 31, "access", "bom-game", time.Minute)
+	old := dialWS(t, base)
+	old.sendJSON(t, map[string]any{"t": "auth", "token": tok})
+	old.until(t, "welcome")
+	newer := dialWS(t, base)
+	newer.sendJSON(t, map[string]any{"t": "auth", "token": tok})
+	newer.until(t, "welcome")
+	wantClose(old, "máy cũ đang nối")
+
+	h.mu.Lock()
+	h.latest[31] = time.Now().Add(time.Hour) // coi như máy mới có token mới hơn
+	h.mu.Unlock()
+	again := dialWS(t, base)
+	again.sendJSON(t, map[string]any{"t": "auth", "token": tok})
+	wantClose(again, "máy cũ nối lại")
+}
+
 func TestLookFiltered(t *testing.T) {
 	h := NewHub(1)
 	a := NewSession(1, "A")

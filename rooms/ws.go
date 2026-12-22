@@ -27,6 +27,10 @@ const (
 	opPing       = 0x9
 	opPong       = 0xA
 	writeTimeout = 10 * time.Second
+	closeWait    = 2 * time.Second // chờ client nhận khung đóng rồi mới ngắt TCP
+
+	// mã đóng riêng của game (RFC 6455: 4000–4999)
+	closeReplaced = 4001 // cùng tài khoản đăng nhập ở máy khác: client về màn đăng nhập, không nối lại
 )
 
 var errProtocol = errors.New("ws: sai giao thức")
@@ -192,6 +196,27 @@ func (w *wsConn) writeFrame(op byte, payload []byte) error {
 func (w *wsConn) writeText(b []byte) error { return w.writeFrame(opText, b) }
 
 func (w *wsConn) setReadDeadline(t time.Time) { _ = w.c.SetReadDeadline(t) }
+
+// sendClose gửi khung đóng kèm mã + lý do, CHƯA ngắt TCP: bên gọi đọc tiếp tới khi client đóng (hoặc hết closeWait).
+// Ngắt TCP ngay thì tin cuối có thể mất, và WebSocketPeer của Godot bỏ các tin chưa đọc khi kết nối đã đóng —
+// mã đóng (get_close_code) là cách báo chắc chắn tới nơi.
+func (w *wsConn) sendClose(code uint16, reason string) error {
+	p := binary.BigEndian.AppendUint16(nil, code)
+	return w.writeFrame(opClose, append(p, reason...))
+}
+
+// closeAndDrain: gửi khung đóng rồi đọc bỏ tới khi client đóng, tối đa closeWait. Chỉ gọi từ goroutine đang đọc.
+func (w *wsConn) closeAndDrain(code uint16, reason string) {
+	if w.sendClose(code, reason) != nil {
+		return
+	}
+	w.setReadDeadline(time.Now().Add(closeWait))
+	for {
+		if _, err := w.readMessage(); err != nil {
+			return
+		}
+	}
+}
 
 func (w *wsConn) close() {
 	_ = w.writeFrame(opClose, nil)
