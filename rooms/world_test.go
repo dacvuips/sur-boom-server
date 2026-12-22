@@ -51,7 +51,7 @@ func TestWorldJoinSolo(t *testing.T) {
 	if _, err := w.Dispatch(a, "world_join", []byte(`{"mode":"normal"}`)); err != errBadMode {
 		t.Fatalf("chế độ không phải bản đồ lớn: %v", err)
 	}
-	raw := `{"mode":"arena","map":2,"bar":["needle","bad key!"],"bag":{"needle":3,"shield":5000,"x y":1},"role":"king"}`
+	raw := `{"mode":"arena","map":"2","bar":["needle","bad key!"],"bag":{"needle":3,"shield":5000,"x y":1},"role":"king"}`
 	if _, err := w.Dispatch(a, "world_join", []byte(raw)); err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +87,14 @@ func TestWorldJoinParty(t *testing.T) {
 	}
 	drain(a)
 	drain(b)
-	if err := w.Join(a, worldJoinMsg{Mode: "arena", Map: 1}); err != nil {
+	if err := w.Join(a, worldJoinMsg{Mode: "arena", Map: "1"}); err != nil {
 		t.Fatal(err)
 	}
 	g := findType(worldMsgs(b), "world_go")
 	if g == nil || g["mode"] != "arena" || g["map"].(float64) != 1 {
 		t.Fatalf("người trong phòng phải nhận world_go: %v", g)
 	}
-	if err := w.Join(b, worldJoinMsg{Mode: "arena", Map: 1}); err != nil {
+	if err := w.Join(b, worldJoinMsg{Mode: "arena", Map: "1"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(eng.sent) != 2 || eng.sent[0]["party"] != code || eng.sent[1]["party"] != code {
