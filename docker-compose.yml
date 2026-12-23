@@ -79,7 +79,7 @@ services:
     networks: [edge]
     restart: unless-stopped
     depends_on: [rooms]
-    mem_limit: 384M   # như deploy/stack.yml
+    mem_limit: 640M   # như deploy/stack.yml
 
   caddy:
     image: caddy:2.8-alpine

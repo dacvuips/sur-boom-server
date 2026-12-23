@@ -84,7 +84,7 @@ services:
       placement: *main-node
       restart_policy: { condition: any, delay: 3s }
       update_config: { order: stop-first, failure_action: rollback }
-      resources: { limits: { memory: 384M } }
+      resources: { limits: { memory: 640M } }   # dữ liệu chung ~330 MB + ~2 MB mỗi chế độ đang mở; 384M là sát trần
 
   web:
     image: ${HUB}/bom-web:${WEB_TAG}
