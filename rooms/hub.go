@@ -49,18 +49,19 @@ const (
 
 // Session: một kết nối WebSocket đã xác thực.
 type Session struct {
-	ID         int64
-	Name       string
-	X, Y       float64 // vị trí trong sảnh, chuẩn hoá 0..1
-	Room       *Room   // nil = đang ở sảnh
-	out        chan []byte
-	kicked     chan struct{}
-	kickOnce   sync.Once
-	lastChat   time.Time
-	lastInvite time.Time         // lời mời giao dịch gần nhất (trade.go: chống mời dồn dập)
-	Look       map[string]string // ngoại hình trong sảnh: "char" + đồ đang mặc (slot -> mã món), do client gửi
-	Issued     time.Time         // iat của access token; máy đăng nhập sau có iat mới hơn
-	replaced   bool              // bị máy khác (cùng tài khoản) đăng nhập đè
+	ID             int64
+	Name           string
+	X, Y           float64 // vị trí trong sảnh, chuẩn hoá 0..1
+	Room           *Room   // nil = đang ở sảnh
+	out            chan []byte
+	kicked         chan struct{}
+	kickOnce       sync.Once
+	lastChat       time.Time
+	lastInvite     time.Time         // lời mời giao dịch gần nhất (trade.go: chống mời dồn dập)
+	lastRoomInvite time.Time         // lời mời vào phòng gần nhất (invite.go)
+	Look           map[string]string // ngoại hình trong sảnh: "char" + đồ đang mặc (slot -> mã món), do client gửi
+	Issued         time.Time         // iat của access token; máy đăng nhập sau có iat mới hơn
+	replaced       bool              // bị máy khác (cùng tài khoản) đăng nhập đè
 }
 
 func NewSession(id int64, name string) *Session {
@@ -301,6 +302,18 @@ func (h *Hub) CreateRoom(s *Session, title, mode, mapID string, max int) (string
 }
 
 // JoinRoom: vào phòng theo mã. Không vào được khi đang chơi, đã đủ người, hoặc đang ở phòng khác.
+// RoomBriefOf: phòng của s dưới dạng tóm tắt (nil = đang ở sảnh). Dùng cho lời mời vào phòng (invite.go).
+func (h *Hub) RoomBriefOf(s *Session) map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := s.Room
+	if r == nil {
+		return nil
+	}
+	return map[string]any{"code": r.Code, "title": r.Title, "mode": r.Mode, "map": r.Map,
+		"count": len(r.Members), "max": r.Max, "playing": r.Playing}
+}
+
 func (h *Hub) JoinRoom(s *Session, code string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
