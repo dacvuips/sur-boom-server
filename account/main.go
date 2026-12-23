@@ -84,6 +84,10 @@ func main() {
 	mux.HandleFunc("POST /v1/market/buy", wrap(s.handleMarketBuy))
 	mux.HandleFunc("POST /v1/market/claim", wrap(s.handleMarketClaim))
 	mux.HandleFunc("POST /v1/market/title", wrap(s.handleMarketTitle))
+	mux.HandleFunc("GET /v1/friends", wrap(s.handleFriends))
+	mux.HandleFunc("POST /v1/friends/add", wrap(s.handleFriendAdd))
+	mux.HandleFunc("POST /v1/friends/answer", wrap(s.handleFriendAnswer))
+	mux.HandleFunc("POST /v1/friends/remove", wrap(s.handleFriendRemove))
 	mux.HandleFunc("POST /v1/client/pack-token", wrap(s.handlePackToken))
 	if cfg.ClientDir != "" {
 		mux.HandleFunc("GET /v1/client/manifest", wrap(s.handleClientManifest))
