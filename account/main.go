@@ -25,6 +25,8 @@ type server struct {
 	userRL   *rateLimiter // đăng nhập theo tên tài khoản (chống dò mật khẩu từ nhiều IP)
 	saveRL   *rateLimiter // lưu hồ sơ theo tài khoản
 	shopRL   *rateLimiter // mua / bán / chợ theo tài khoản
+	apiRL    *rateLimiter // mọi API cần đăng nhập, theo tài khoản (chặn hỏi bảng xếp hạng / danh sách dồn dập)
+	nagRL    *rateLimiter // việc làm hiện thông báo trên máy người khác: mời kết bạn, ngỏ lời
 	manifest manifestCache
 }
 
@@ -60,6 +62,8 @@ func main() {
 		userRL: newRateLimiter(10, 5),
 		saveRL: newRateLimiter(30, 10),
 		shopRL: newRateLimiter(120, 30),
+		apiRL:  newRateLimiter(300, 100),
+		nagRL:  newRateLimiter(10, 10),
 	}
 	go s.expireLoop(ctx)
 
@@ -88,6 +92,8 @@ func main() {
 	mux.HandleFunc("POST /v1/friends/add", wrap(s.handleFriendAdd))
 	mux.HandleFunc("POST /v1/friends/answer", wrap(s.handleFriendAnswer))
 	mux.HandleFunc("POST /v1/friends/remove", wrap(s.handleFriendRemove))
+	s.routeGuild(mux) // Hội: /v1/guild/*, /internal/guild/* (guild.go)
+	s.routeEvent(mux) // Event: /v1/event/*, /internal/event/* (event.go)
 	mux.HandleFunc("POST /v1/client/pack-token", wrap(s.handlePackToken))
 	if cfg.ClientDir != "" {
 		mux.HandleFunc("GET /v1/client/manifest", wrap(s.handleClientManifest))

@@ -90,7 +90,7 @@ func (r *InviteRelay) Invite(s *Session, to int64) error {
 	if o == nil {
 		return errOffline
 	}
-	if r.hub.RoomBriefOf(o) != nil { // người kia đang ở phòng khác / đang trong trận
+	if !r.hub.idle(o) { // người kia đang ở phòng khác / đang trong trận
 		return errTargetBusy
 	}
 	r.mu.Lock()

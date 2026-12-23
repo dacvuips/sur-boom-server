@@ -4,6 +4,7 @@ package main
 // "bom_market" (phát khi giao dịch commit). Server phòng LISTEN kênh đó và đẩy tin tới người chơi:
 //   payload {"to": 0, "msg": {...}}  -> mọi người đang mở Chợ (đã gửi {"t":"market_sub"})
 //   payload {"to": id, "msg": {...}} -> riêng tài khoản id (số dư đổi, hộp thu có tiền...), dù có mở Chợ hay không
+//   payload {"to": -1, "tos": [id...], "msg": {...}} -> những tài khoản đó (tin hội {"t":"guild"}, guild.go)
 // Tin client nhận:
 //   {"t":"market","ev":"new","listing":{...},"title":"..."}  món mới đăng
 //   {"t":"market","ev":"qty","id":N,"n":còn,"v":version}     có người mua bớt
@@ -51,9 +52,14 @@ func (m *MarketRelay) Unsub(s *Session) {
 func (m *MarketRelay) Deliver(payload string) {
 	var n struct {
 		To  int64           `json:"to"`
+		Tos []int64         `json:"tos"` // nhiều người nhận (tin hội: account/guild.go gửi kèm "to": -1)
 		Msg json.RawMessage `json:"msg"`
 	}
 	if json.Unmarshal([]byte(payload), &n) != nil || len(n.Msg) == 0 {
+		return
+	}
+	if len(n.Tos) > 0 {
+		m.hub.sendRawToMany(n.Tos, n.Msg)
 		return
 	}
 	if n.To != 0 {

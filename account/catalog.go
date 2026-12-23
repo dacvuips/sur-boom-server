@@ -80,6 +80,9 @@ func (c *catalog) item(id string) (catItem, bool) {
 	return it, ok
 }
 
+// noTrade: vật phẩm event không bán ở Chợ / không giao dịch (tránh gom quà bằng nhiều tài khoản).
+var noTrade = map[string]bool{starSeed: true, eggHammer: true, "ring_heart": true, "ring_rainbow": true, "ring_rose": true}
+
 // goods: một món trong chợ / hộp thu. kind "own" -> id là mã Siêu Thị; "stock" -> id là mã túi.
 func (c *catalog) goods(kind, id string) (catItem, bool) {
 	switch kind {
@@ -88,7 +91,7 @@ func (c *catalog) goods(kind, id string) (catItem, bool) {
 		return it, ok && !it.stock()
 	case "stock":
 		it, ok := c.byStock[id]
-		return it, ok
+		return it, ok && !noTrade[id]
 	}
 	return catItem{}, false
 }

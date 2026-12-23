@@ -384,23 +384,23 @@ func TestMarketExpireAndClaim(t *testing.T) {
 func TestGuardItems(t *testing.T) {
 	own, stock := pickItems(t)
 	old := map[string]any{"owned": []any{own.ID}, "stock": map[string]any{stock.StockKey: 2.0}, "equip": map[string]any{}}
-	sent := map[string]any{"owned": []any{own.ID, "tu_them"}, "stock": map[string]any{stock.StockKey: 500.0},
+	sent := map[string]any{"owned": []any{own.ID, "tu_them"}, "stock": map[string]any{stock.StockKey: 500.0, "dart": 500.0},
 		"equip": map[string]any{own.EquipKey: own.ID, "x": "chua_mua"}}
-	out, vs := guardProfile(old, sent, time.Minute, false)
+	out, vs := guardAfter(old, sent, time.Minute, false)
 	if len(out["owned"].([]any)) != 1 {
 		t.Fatalf("tự thêm đồ: %v", out["owned"])
 	}
-	if out["stock"].(map[string]any)[stock.StockKey] != int64(2+stockBase+stockPerMin) {
-		t.Fatalf("tự cộng vật phẩm: %v", out["stock"])
+	if st := out["stock"].(map[string]any); st[stock.StockKey] != int64(2) || st["dart"] != int64(stockBase+stockPerMin) {
+		t.Fatalf("tự cộng vật phẩm: %v", st)
 	}
 	if eq := out["equip"].(map[string]any); eq[own.EquipKey] != own.ID || eq["x"] != nil {
 		t.Fatalf("mặc đồ chưa có: %v", eq)
 	}
-	if len(vs) != 3 {
-		t.Fatalf("muốn 3 vi phạm: %v", vs)
+	if len(vs) != 4 {
+		t.Fatalf("muốn 4 vi phạm: %v", vs)
 	}
 	// dùng bớt vật phẩm / xoá: được
-	out, vs = guardProfile(old, map[string]any{"stock": map[string]any{}}, 0, false)
+	out, vs = guardAfter(old, map[string]any{"stock": map[string]any{}}, 0, false)
 	if len(vs) != 0 || len(out["stock"].(map[string]any)) != 0 {
 		t.Fatalf("xoá vật phẩm bị chặn: %v %v", vs, out["stock"])
 	}

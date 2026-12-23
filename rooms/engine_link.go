@@ -5,7 +5,7 @@ package main
 //
 //   rooms -> matchd : {"t":"create","mid","cfg"}   {"t":"input","mid","slot","inp"}   {"t":"close","mid"}
 //   matchd -> rooms : {"t":"hello","secret"}       {"t":"state","mid","s"}  (s = trạng thái engine, base64, chỉ chuyển tiếp)
-//                     {"t":"over","mid"}
+//                     {"t":"over","mid","win":[chỗ thắng],"stats":[[chỗ,hạ,hộp,cứu]],"sec"}  (stats, sec: event.go; win: điểm hội, guild.go; matchd cũ không gửi)
 //
 // Người chơi gửi {"t":"minput","inp":{...}}; rooms lọc khóa/giá trị rồi chuyển cho matchd theo chỗ (slot) của người đó.
 
@@ -158,12 +158,24 @@ func (h *Hub) EngineState(mid, state string) {
 }
 
 // EngineOver: trận kết thúc -> phòng về trạng thái chờ.
-func (h *Hub) EngineOver(mid string) {
+func (h *Hub) EngineOver(mid string, win []int) { h.engineOver(mid, win, nil, 0) }
+
+func (h *Hub) engineOver(mid string, win []int, stats [][]int, sec int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.roomByMidLocked(mid)
 	if r == nil {
 		return
+	}
+	if h.matchOver != nil {
+		if pts := matchPoints(r, win); len(pts) > 0 {
+			go h.matchOver(mid+"@"+runNonce, pts)
+		}
+	}
+	if h.matchEvent != nil && sec > 0 {
+		if e := matchEvent(r, mid+"@"+runNonce, win, stats, sec); len(e.Players) > 0 {
+			go h.matchEvent(e)
+		}
 	}
 	r.Playing = false
 	r.netMatch = false
@@ -221,9 +233,12 @@ func (s *server) serveMatchd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var m struct {
-			T   string `json:"t"`
-			Mid string `json:"mid"`
-			S   string `json:"s"`
+			T     string  `json:"t"`
+			Mid   string  `json:"mid"`
+			S     string  `json:"s"`
+			Win   []int   `json:"win"`
+			Stats [][]int `json:"stats"` // event.go: [chỗ, hạ, hộp, cứu]
+			Sec   int     `json:"sec"`
 		}
 		if json.Unmarshal(msg, &m) != nil {
 			continue
@@ -232,7 +247,7 @@ func (s *server) serveMatchd(w http.ResponseWriter, r *http.Request) {
 		case "state":
 			s.hub.EngineState(m.Mid, m.S)
 		case "over":
-			s.hub.EngineOver(m.Mid)
+			s.hub.engineOver(m.Mid, m.Win, m.Stats, m.Sec)
 		}
 	}
 }

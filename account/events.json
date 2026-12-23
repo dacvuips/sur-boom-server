@@ -1,0 +1,178 @@
+{
+ "fish": {"casts": 15, "wait": [2000, 7000], "window": 1000, "min_pts": 30, "kinds": [
+  {"id": "minnow", "w": 60, "pts": 1, "min": 5, "max": 18, "rw": {"coins": 3}},
+  {"id": "carp", "w": 27, "pts": 3, "min": 20, "max": 75, "rw": {"coins": 8}},
+  {"id": "eel", "w": 10, "pts": 6, "min": 40, "max": 130, "rw": {"coins": 15}},
+  {"id": "shark", "w": 3, "pts": 15, "min": 150, "max": 450, "rw": {"coins": 40}}
+ ], "prizes": [
+  {"to": 1, "rw": [{"coins": 3000}, {"item": "revive", "n": 2}, {"boost": "coins", "n": 2}]},
+  {"to": 3, "rw": [{"coins": 2000}, {"item": "revive", "n": 1}]},
+  {"to": 10, "rw": [{"coins": 1000}, {"item": "egg_hammer", "n": 1}]},
+  {"to": 50, "rw": [{"coins": 400}]},
+  {"to": 100, "rw": [{"coins": 200}]}
+ ]},
+ "couple": [
+  {"day": 100, "rw": [{"coins": 1000}, {"item": "revive", "n": 1}]},
+  {"day": 200, "rw": [{"coins": 2000}, {"boost": "exp", "n": 3}]},
+  {"day": 365, "rw": [{"wear": 1}, {"coins": 4000}]},
+  {"day": 730, "rw": [{"wear": 1}, {"coins": 8000}]}
+ ],
+ "seasons": [
+  {"id": "xmas", "from": "12-18", "to": "01-03", "x2": ["12-24", "12-25", "01-01"], "need_sec": 300, "cells": [
+   [{"coins": 300}],
+   [{"item": "egg_hammer", "n": 1}],
+   [{"exp": 500}],
+   [{"item": "shield", "n": 3}],
+   [{"item": "star_seed", "n": 1}],
+   [{"boost": "coins", "n": 1}, {"item": "revive", "n": 1}],
+   [{"own": "blur_Blur_Christmas01"}, {"coins": 1000}]
+  ]}
+ ],
+ "daily": {"need_sec": 1200, "cells": [
+  [{"coins": 200}],
+  [{"item": "needle", "n": 2}],
+  [{"exp": 300}],
+  [{"item": "shield", "n": 2}],
+  [{"item": "egg_hammer", "n": 1}, {"coins": 300}],
+  [{"item": "potion", "n": 2}],
+  [{"boost": "exp", "n": 1}],
+  [{"item": "spring", "n": 2}],
+  [{"item": "ginseng", "n": 1}],
+  [{"item": "egg_hammer", "n": 1}, {"item": "scanner", "n": 2}],
+  [{"coins": 500}],
+  [{"item": "shield", "n": 3}],
+  [{"exp": 800}],
+  [{"item": "radar", "n": 2}],
+  [{"item": "egg_hammer", "n": 2}, {"coins": 600}],
+  [{"item": "star_seed", "n": 1}],
+  [{"boost": "coins", "n": 1}],
+  [{"item": "sginseng", "n": 2}],
+  [{"item": "revive", "n": 1}],
+  [{"wear": 1}, {"coins": 1500}]
+ ]},
+ "wear": {"slots": ["pet", "blur", "wing", "dback"], "max_price": 6000, "coins": 2000},
+ "quest": {"min_sec": 60, "max_matches": 30, "chains": [
+  {"id": "classic", "steps": [
+   {"kind": "play", "need": 1, "rw": [{"coins": 150}]},
+   {"kind": "win", "need": 1, "rw": [{"coins": 200}]},
+   {"kind": "box", "need": 50, "rw": [{"item": "needle", "n": 2}]},
+   {"kind": "kill", "need": 5, "rw": [{"coins": 250}]},
+   {"kind": "play", "need": 5, "rw": [{"exp": 300}]},
+   {"kind": "rescue", "need": 3, "rw": [{"item": "shield", "n": 2}]},
+   {"kind": "win", "need": 5, "rw": [{"coins": 400}]},
+   {"kind": "box", "need": 200, "rw": [{"item": "potion", "n": 3}]},
+   {"kind": "kill", "need": 30, "rw": [{"coins": 600}]},
+   {"kind": "win", "need": 15, "rw": [{"coins": 1200}, {"item": "revive", "n": 1}]}
+  ]},
+  {"id": "boss", "steps": [
+   {"kind": "play", "need": 1, "rw": [{"coins": 150}]},
+   {"kind": "kill", "need": 10, "rw": [{"coins": 200}]},
+   {"kind": "play", "need": 3, "rw": [{"item": "needle", "n": 2}]},
+   {"kind": "win", "need": 1, "rw": [{"coins": 300}]},
+   {"kind": "kill", "need": 50, "rw": [{"exp": 400}]},
+   {"kind": "box", "need": 100, "rw": [{"item": "spring", "n": 2}]},
+   {"kind": "win", "need": 3, "rw": [{"coins": 400}]},
+   {"kind": "kill", "need": 150, "rw": [{"item": "autoshield", "n": 2}]},
+   {"kind": "play", "need": 15, "rw": [{"coins": 600}]},
+   {"kind": "win", "need": 10, "rw": [{"coins": 1200}, {"item": "sginseng", "n": 2}]}
+  ]},
+  {"id": "world", "steps": [
+   {"kind": "play", "need": 1, "rw": [{"coins": 200}], "mode": "w:arena"},
+   {"kind": "play", "need": 1, "rw": [{"coins": 200}], "mode": "w:paint"},
+   {"kind": "play", "need": 1, "rw": [{"item": "shield", "n": 2}], "mode": "w:zombie"},
+   {"kind": "play", "need": 1, "rw": [{"coins": 200}], "mode": "w:time_bomb"},
+   {"kind": "play", "need": 1, "rw": [{"exp": 400}], "mode": "w:survival"},
+   {"kind": "play", "need": 1, "rw": [{"coins": 200}], "mode": "w:vip"},
+   {"kind": "play", "need": 1, "rw": [{"item": "radar", "n": 2}], "mode": "w:super"},
+   {"kind": "play", "need": 1, "rw": [{"coins": 200}], "mode": "w:boss"},
+   {"kind": "play", "need": 1, "rw": [{"item": "ginseng", "n": 2}], "mode": "w:hero"},
+   {"kind": "win", "need": 3, "rw": [{"coins": 1500}, {"item": "revive", "n": 1}]}
+  ]}
+ ], "today": [
+  {"id": "play", "kind": "play", "need": 3, "rw": [{"coins": 250}]},
+  {"id": "kill", "kind": "kill", "need": 10, "rw": [{"coins": 250}]},
+  {"id": "online", "kind": "online", "need": 1800, "rw": [{"exp": 200}, {"item": "needle", "n": 1}]}
+ ]},
+ "care": {"sec": 600, "max": 11, "pool": [{"coins": 30}, {"coins": 50}, {"exp": 60}, {"exp": 100}, {"item": "needle", "n": 1}, {"item": "dart", "n": 1}, {"item": "spring", "n": 1}, {"item": "potion", "n": 1}], "full": [{"coins": 100}], "cards": 8, "forever": {"own": "pet_Pet059"}},
+ "plant": {
+  "normal": {"sec": 1200, "fruits": [{"item": "shield", "n": 1}, {"item": "shield", "n": 1}, {"item": "spring", "n": 1}, {"item": "shield", "n": 1}, {"item": "shield", "n": 1}], "star": [{"coins": 150}, {"coins": 300}, {"item": "ginseng", "n": 1}, {"item": "radar", "n": 1}]},
+  "star": {"sec": 600, "fruits": [{"item": "needle", "n": 1}, {"item": "spring", "n": 1}, {"item": "needle", "n": 1}, {"item": "rescuecoin", "n": 1}, {"item": "radar", "n": 1}, {"item": "needle", "n": 1}, {"item": "autoshield", "n": 1}, {"item": "needle", "n": 1}, {"item": "rescuecoin", "n": 1}, {"item": "needle", "n": 1}, {"item": "sginseng", "n": 1}], "star": [{"coins": 400}, {"coins": 800}, {"item": "revive", "n": 1}, {"item": "tshield", "n": 2}]}
+ },
+ "marble": {"login": 3, "per_match": 3, "max_laps": 10, "max_dice": 99, "cells": [
+  {"pool": [{"item": "potion", "n": 1}, {"item": "scanner", "n": 1}, {"item": "needle", "n": 1}, {"item": "dart", "n": 1}]},
+  {"pool": [{"coins": 50}, {"coins": 80}, {"coins": 120}, {"coins": 200}]},
+  {"pool": [{"item": "needle", "n": 2}, {"item": "shield", "n": 1}, {"item": "ginseng", "n": 1}]},
+  {"chest": 1},
+  {"pool": [{"exp": 100}, {"exp": 200}, {"boost": "exp", "n": 1}]},
+  {"dice": 1},
+  {"pool": [{"coins": 30}, {"coins": 300}, {"chest": 1}, {"dice": 1}, {"exp": 150}]},
+  {"pool": [{"item": "sginseng", "n": 1}, {"item": "autoshield", "n": 1}, {"item": "shieldplus", "n": 1}]},
+  {"pool": [{"item": "potion", "n": 1}, {"item": "scanner", "n": 1}, {"item": "needle", "n": 1}, {"item": "dart", "n": 1}]},
+  {"pool": [{"coins": 50}, {"coins": 80}, {"coins": 120}, {"coins": 200}]},
+  {"dice": 1},
+  {"pool": [{"item": "needle", "n": 2}, {"item": "shield", "n": 1}, {"item": "ginseng", "n": 1}]},
+  {"chest": 2},
+  {"pool": [{"exp": 100}, {"exp": 200}, {"boost": "exp", "n": 1}]},
+  {"pool": [{"item": "sginseng", "n": 1}, {"item": "autoshield", "n": 1}, {"item": "shieldplus", "n": 1}]},
+  {"pool": [{"item": "potion", "n": 1}, {"item": "scanner", "n": 1}, {"item": "needle", "n": 1}, {"item": "dart", "n": 1}]},
+  {"pool": [{"coins": 50}, {"coins": 80}, {"coins": 120}, {"coins": 200}]},
+  {"pool": [{"item": "needle", "n": 2}, {"item": "shield", "n": 1}, {"item": "ginseng", "n": 1}]},
+  {"chest": 1},
+  {"pool": [{"exp": 100}, {"exp": 200}, {"boost": "exp", "n": 1}]},
+  {"pool": [{"coins": 30}, {"coins": 300}, {"chest": 1}, {"dice": 1}, {"exp": 150}]},
+  {"dice": 1}
+ ], "slots": [
+  {"need": 10, "rw": [{"coins": 500}, {"item": "shield", "n": 3}]},
+  {"need": 30, "rw": [{"coins": 1200}, {"item": "sginseng", "n": 3}]},
+  {"need": 60, "rw": [{"wear": 1}, {"coins": 2000}]}
+ ]},
+ "fruit": [
+  {"kind": "play", "need": 5, "item": "dart", "n": 5, "rw": {"item": "needle", "n": 10}},
+  {"kind": "kill", "need": 20, "item": "spring", "n": 5, "rw": {"item": "shield", "n": 10}},
+  {"kind": "box", "need": 300, "item": "scanner", "n": 5, "rw": {"item": "radar", "n": 10}},
+  {"kind": "play", "need": 20, "item": "dart", "n": 10, "rw": {"item": "spring", "n": 10}},
+  {"kind": "win", "need": 10, "item": "scanner", "n": 10, "rw": {"item": "ginseng", "n": 10}}
+ ],
+ "egg": {"gold_every": 20, "x2_days": [0, 6],
+  "table": [
+   {"w": 250, "coins": 100},
+   {"w": 150, "coins": 200},
+   {"w": 60, "coins": 500},
+   {"w": 20, "coins": 1000},
+   {"w": 5, "coins": 3000},
+   {"w": 120, "item": "needle", "n": 1},
+   {"w": 110, "item": "shield", "n": 1},
+   {"w": 90, "item": "potion", "n": 1},
+   {"w": 70, "item": "spring", "n": 1},
+   {"w": 60, "item": "ginseng", "n": 1},
+   {"w": 35, "item": "radar", "n": 1},
+   {"w": 15, "item": "sginseng", "n": 1},
+   {"w": 10, "item": "revive", "n": 1},
+   {"w": 5, "wear": 1}
+  ],
+  "gold": [
+   {"w": 300, "coins": 300},
+   {"w": 150, "coins": 500},
+   {"w": 70, "coins": 1000},
+   {"w": 10, "coins": 3000},
+   {"w": 150, "item": "sginseng", "n": 1},
+   {"w": 120, "item": "revive", "n": 1},
+   {"w": 100, "item": "autoshield", "n": 1},
+   {"w": 70, "item": "star_seed", "n": 1},
+   {"w": 30, "wear": 1}
+  ]},
+ "card": {"chance": 20, "max_day": 5, "max_wait": 3,
+  "table": [
+   {"w": 250, "coins": 50},
+   {"w": 200, "coins": 100},
+   {"w": 80, "coins": 200},
+   {"w": 20, "coins": 500},
+   {"w": 150, "exp": 100},
+   {"w": 90, "item": "needle", "n": 1},
+   {"w": 80, "item": "potion", "n": 1},
+   {"w": 60, "item": "shield", "n": 1},
+   {"w": 40, "item": "spring", "n": 1},
+   {"w": 25, "item": "egg_hammer", "n": 1},
+   {"w": 5, "wear": 1}
+  ]}
+}

@@ -243,3 +243,57 @@ func dialWSPath(t *testing.T, base, path string) *testClient {
 	}
 	return &testClient{c: c, br: br}
 }
+
+// Túi mang vào không nhiều hơn túi thật ở server; không đọc được hồ sơ thì tay không.
+func TestWorldJoinRealBag(t *testing.T) {
+	h := NewHub(1)
+	w := NewWorldRelay(h)
+	eng := &fakeEngine{}
+	w.SetLink(eng)
+	a := NewSession(7, "An")
+	h.Connect(a)
+	var fail error
+	w.stock = func(id int64) (map[string]float64, error) {
+		if id != 7 {
+			t.Fatalf("hỏi nhầm người: %d", id)
+		}
+		if fail != nil {
+			return nil, fail
+		}
+		return map[string]float64{"needle": 2, "shield": 0, "dart": 5}, nil
+	}
+	raw := []byte(`{"mode":"arena","bag":{"needle":999,"shield":999,"potion":999,"dart":1}}`)
+	if _, err := w.Dispatch(a, "world_join", raw); err != nil {
+		t.Fatal(err)
+	}
+	bag := eng.sent[len(eng.sent)-1]["bag"].(map[string]any)
+	if len(bag) != 2 || bag["needle"].(float64) != 2 || bag["dart"].(float64) != 1 {
+		t.Fatalf("túi khai khống: %v", bag)
+	}
+	fail = errNoWorld
+	if _, err := w.Dispatch(a, "world_join", raw); err != nil {
+		t.Fatal(err)
+	}
+	if bag := eng.sent[len(eng.sent)-1]["bag"].(map[string]any); len(bag) != 0 {
+		t.Fatalf("không đọc được hồ sơ mà vẫn có đồ: %v", bag)
+	}
+}
+
+// Việc nặng: liền tay 8 lần, sau đó 1 lần/giây.
+func TestHeavyOK(t *testing.T) {
+	h := NewHub(1)
+	a := NewSession(1, "A")
+	now := time.Now()
+	n := 0
+	for i := 0; i < 40; i++ {
+		if h.heavyOK(a, now) {
+			n++
+		}
+	}
+	if n != heavyBurst {
+		t.Fatalf("liền tay được %d", n)
+	}
+	if !h.heavyOK(a, now.Add(1100*time.Millisecond)) || h.heavyOK(a, now.Add(1200*time.Millisecond)) {
+		t.Fatal("phải hồi 1 lượt mỗi giây")
+	}
+}

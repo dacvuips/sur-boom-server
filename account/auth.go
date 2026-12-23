@@ -181,6 +181,9 @@ func (s *server) requireAccount(r *http.Request) (accountRow, error) {
 	if err != nil {
 		return accountRow{}, err
 	}
+	if !s.apiRL.allow(strconv.FormatInt(id, 10)) { // trước khi hỏi database
+		return accountRow{}, errRateLimited
+	}
 	a, err := s.accountByID(r.Context(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return accountRow{}, errUnauthorized

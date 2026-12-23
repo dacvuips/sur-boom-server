@@ -55,6 +55,7 @@ services:
       DATABASE_URL: postgres://bom:${DB_PASSWORD}@postgres:5432/bom?sslmode=disable
       ROOMS_ORIGINS: http://localhost:8088,http://127.0.0.1:8088
       MATCHD_SECRET: ${MATCHD_SECRET:-}
+      FUN_ALL: "1"   # máy dev: mở cả 8 chế độ Kênh Sự Kiện, không theo lịch (máy thật không đặt biến này)
     # cổng mở cho máy dev (vd chạy thêm matchd bằng Godot Windows); bình thường dùng dịch vụ matchd bên dưới
     ports: ["127.0.0.1:8090:8090"]
     networks: [backend, edge]

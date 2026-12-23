@@ -117,6 +117,9 @@ func newRateLimiter(perMinute, burst int) *rateLimiter {
 }
 
 func (rl *rateLimiter) allow(key string) bool {
+	if rl == nil { // test: không giới hạn
+		return true
+	}
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	now := time.Now()

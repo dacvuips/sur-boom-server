@@ -18,12 +18,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -47,6 +49,18 @@ func (p pgNamer) Nickname(ctx context.Context, id int64) (string, error) {
 	var n string
 	err := p.pool.QueryRow(ctx, `SELECT COALESCE(nickname, username) FROM accounts WHERE id = $1`, id).Scan(&n)
 	return n, err
+}
+
+// Stock: số vật phẩm trong túi đồ (hồ sơ ở server tài khoản). Chưa có hồ sơ = túi rỗng.
+func (p pgNamer) Stock(id int64) (map[string]float64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out := map[string]float64{}
+	err := p.pool.QueryRow(ctx, `SELECT COALESCE(data->'stock', '{}'::jsonb) FROM profiles WHERE account_id = $1`, id).Scan(&out)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
+	}
+	return out, err
 }
 
 // Gatekeeper (tùy chọn, có khi có DATABASE_URL): token cấp trước lần đăng nhập mới nhất (session_epoch)
@@ -79,6 +93,8 @@ type server struct {
 	world        *WorldRelay  // bản đồ lớn chơi chung (world.go)
 	trade        *TradeRelay  // giao dịch trực tiếp 2 người (trade.go)
 	invites      *InviteRelay // mời bạn vào phòng (invite.go)
+	gvg          *GvgRelay    // Đấu Bang Hội (gvg.go)
+	guild        GuildBackend // chat hội / điểm hội ở server tài khoản (guild.go); nil = tắt
 }
 
 type inMsg struct {
@@ -98,6 +114,8 @@ type inMsg struct {
 	Inp   map[string]any    `json:"inp"`
 	To    int64             `json:"to"`    // whisper / trade_invite / room_invite: id người nhận
 	OK    bool              `json:"ok"`    // trade_answer / room_invite_answer
+	Tos   []int64           `json:"tos"`   // gvg_invite
+	Busy  bool              `json:"busy"`  // gvg_answer: máy tự từ chối vì đang ở trong trận
 	Items []TradeGood       `json:"items"` // trade_offer
 	Xu    int64             `json:"xu"`    // trade_offer
 }
@@ -163,6 +181,9 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 	if s.world != nil {
 		defer s.world.Leave(sess) // ngắt kết nối: rời bản đồ lớn
 	}
+	if s.gvg != nil {
+		defer s.gvg.Leave(sess) // ngắt kết nối: rời phòng Đấu Bang Hội (hội trưởng thì cả bên ra)
+	}
 
 	go s.writeLoop(conn, sess, done)
 
@@ -221,6 +242,13 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 		s.hub.Send(sess, map[string]any{"t": "error", "op": "?", "code": "bad_json"})
 		return
 	}
+	switch m.T {
+	case "gvg_create", "gvg_join", "gvg_invite", "gvg_answer", "gvg_start", "world_join":
+		if !s.hub.heavyOK(sess, time.Now()) {
+			s.hub.Send(sess, map[string]any{"t": "error", "op": m.T, "code": "too_fast"})
+			return
+		}
+	}
 	var err error
 	switch m.T {
 	case "ping":
@@ -234,6 +262,8 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 		return
 	case "chat":
 		err = s.hub.Chat(sess, m.Text, time.Now())
+	case "gchat": // chat hội (guild.go)
+		err = s.guildChat(sess, m.Text, time.Now())
 	case "whisper": // tán gẫu riêng (trade.go)
 		err = s.hub.Whisper(sess, m.To, m.Text, time.Now())
 	case "room_create":
@@ -270,6 +300,12 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 		}
 		if s.trade != nil {
 			if ok, e := s.trade.Dispatch(sess, m.T, m); ok { // trade_invite / answer / offer / lock / confirm / cancel
+				err = e
+				break
+			}
+		}
+		if s.gvg != nil {
+			if ok, e := s.gvg.Dispatch(sess, m.T, m); ok { // gvg_*
 				err = e
 				break
 			}
@@ -319,8 +355,25 @@ func main() {
 	}
 
 	s := &server{hub: hub, v: v, names: names, origins: origins, market: market, matchdSecret: env("MATCHD_SECRET", ""), world: NewWorldRelay(hub)}
+	if p, ok := names.(pgNamer); ok {
+		s.world.stock = p.Stock
+	}
 	s.trade = NewTradeRelay(hub, accountSettler(env("ACCOUNT_URL", "http://account:8080"), s.matchdSecret))
 	s.invites = NewInviteRelay(hub)
+	if g := newAccountGuild(env("ACCOUNT_URL", "http://account:8080"), s.matchdSecret); g != nil {
+		s.guild = g
+		s.gvg = NewGvgRelay(hub, s.world, g)
+		hub.matchOver = func(mid string, pts map[int64]int) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := g.Points(ctx, mid, pts); err != nil {
+				log.Printf("rooms: cộng điểm hội trận %s: %v", mid, err)
+			}
+		}
+		s.gvg.points = hub.matchOver
+		hub.matchEvent, s.world.event = g.EventMatch, g.EventMatch
+		go g.eventOnlineLoop(hub)
+	}
 	go func() {
 		t := time.NewTicker(tickInterval)
 		defer t.Stop()
@@ -328,6 +381,9 @@ func main() {
 			s.hub.Tick(tickInterval.Seconds())
 			s.trade.Sweep()   // lời mời giao dịch quá hạn
 			s.invites.Sweep() // lời mời vào phòng quá hạn
+			if s.gvg != nil {
+				s.gvg.Sweep()
+			}
 		}
 	}()
 

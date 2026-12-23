@@ -122,6 +122,13 @@ func countRow(ctx context.Context, tx pgx.Tx, sql string, args ...any) (int64, e
 
 // makeFriends ghi 2 dòng bạn bè và xoá mọi lời mời giữa hai người.
 func makeFriends(ctx context.Context, tx pgx.Tx, a, b int64) error {
+	for _, id := range []int64{a, b} { // người GỬI lời mời cũng có thể đã đủ bạn trong lúc chờ
+		if n, err := countRow(ctx, tx, `SELECT count(*) FROM friends WHERE account_id = $1`, id); err != nil {
+			return err
+		} else if n >= maxFriends {
+			return errFriendMax
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO friends(account_id, friend_id) VALUES ($1,$2), ($2,$1)
 		ON CONFLICT DO NOTHING`, a, b); err != nil {
 		return err
@@ -141,6 +148,9 @@ func (s *server) handleFriendAdd(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := readJSON(r, &req, 256); err != nil {
 		return err
+	}
+	if !s.nagRL.allow(a.Username) {
+		return errRateLimited
 	}
 	ctx := r.Context()
 	o, err := s.friendTarget(ctx, a.ID, req.ID)
@@ -183,9 +193,13 @@ func (s *server) handleFriendAdd(w http.ResponseWriter, r *http.Request) error {
 		if m >= maxFriendReqs {
 			return errFriendMax
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO friend_requests(from_id, to_id) VALUES ($1,$2)
-			ON CONFLICT DO NOTHING`, a.ID, o.ID); err != nil {
+		tag, err := tx.Exec(ctx, `INSERT INTO friend_requests(from_id, to_id) VALUES ($1,$2)
+			ON CONFLICT DO NOTHING`, a.ID, o.ID)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil // đã mời rồi: không báo lại trên máy người kia
 		}
 		return notify(ctx, tx, o.ID, map[string]any{"t": "friends", "ev": "req", "id": a.ID, "name": displayName(a)})
 	})
@@ -225,13 +239,6 @@ func (s *server) handleFriendAnswer(w http.ResponseWriter, r *http.Request) erro
 		if !req.OK {
 			return notify(ctx, tx, o.ID, map[string]any{"t": "friends", "ev": "no", "id": a.ID, "name": displayName(a)})
 		}
-		n, err := countRow(ctx, tx, `SELECT count(*) FROM friends WHERE account_id = $1`, a.ID)
-		if err != nil {
-			return err
-		}
-		if n >= maxFriends {
-			return errFriendMax
-		}
 		if err := makeFriends(ctx, tx, a.ID, o.ID); err != nil {
 			return err
 		}
@@ -259,6 +266,11 @@ func (s *server) handleFriendRemove(w http.ResponseWriter, r *http.Request) erro
 		return errFriendSelf
 	}
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		if c, ok, err := readCouple(ctx, tx, a.ID); err != nil {
+			return err
+		} else if ok && c.partner == req.ID {
+			return errCoupleBreak
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM friends
 			WHERE (account_id=$1 AND friend_id=$2) OR (account_id=$2 AND friend_id=$1)`, a.ID, req.ID); err != nil {
 			return err

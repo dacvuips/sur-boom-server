@@ -10,7 +10,7 @@ package main
 //                     {"t":"world_end","reason"} (worldd mất kết nối)
 //   rooms -> worldd : {"t":"join","uid","name","look","mode","map","party","bar","bag","role"}
 //                     {"t":"input","uid","inp"}  {"t":"leave","uid"}
-//   worldd -> rooms : {"t":"hello","secret"}  {"t":"wstate","uid","s"}  {"t":"wfail","uid","code"}
+//   worldd -> rooms : {"t":"hello","secret"}  {"t":"wstate","uid","s"}  {"t":"wfail","uid","code"}  {"t":"wround",...} (event.go)
 //
 // Phòng (≤ 4 người) = một đội: rooms gắn party = mã phòng; worldd xếp người cùng party vào chung đội, chung bản đồ.
 
@@ -49,6 +49,10 @@ type WorldRelay struct {
 	mu      sync.Mutex
 	link    EngineLink
 	members map[int64]*worldMember
+	gvg     *GvgRelay          // Đấu Bang Hội (gvg.go); nil = tắt
+	event   func(e eventMatch) // số liệu mỗi vòng (event.go); nil = tắt
+	// stock (tùy chọn, có khi có DATABASE_URL): số vật phẩm THẬT của tài khoản trong hồ sơ server
+	stock func(id int64) (map[string]float64, error)
 }
 
 func NewWorldRelay(h *Hub) *WorldRelay {
@@ -68,7 +72,25 @@ func (w *WorldRelay) SetLink(e EngineLink) {
 		for _, m := range old {
 			w.hub.sendIfLive(m.sess, map[string]any{"t": "world_end", "reason": "engine_lost"})
 		}
+		if w.gvg != nil {
+			w.gvg.EngineLost()
+		}
 	}
+}
+
+// engine gửi một tin điều khiển cho worldd (gvg.go).
+func (w *WorldRelay) engine(v any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.send(v)
+}
+
+// in: s đang ở bản đồ lớn.
+func (w *WorldRelay) in(s *Session) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cur := w.members[s.ID]
+	return cur != nil && cur.sess == s
 }
 
 func (w *WorldRelay) send(v any) error {
@@ -115,8 +137,18 @@ func (w *WorldRelay) Dispatch(s *Session, typ string, raw []byte) (bool, error) 
 // Join: vào bản đồ lớn của chế độ m.Mode. Đang ở phòng có người khác: party = mã phòng (chung đội);
 // chủ phòng vào thì báo cả phòng vào theo (world_go), mỗi máy tự gửi world_join kèm túi đồ của mình.
 func (w *WorldRelay) Join(s *Session, m worldJoinMsg) error {
-	if !worldModes[m.Mode] {
+	if !worldModes[m.Mode] && (m.Mode != "guild" || w.gvg == nil) {
 		return errBadMode
+	}
+	if isFun(m.Mode) && !funAll && !funOpen(m.Mode, time.Now()) {
+		return errNotToday // Kênh Sự Kiện: chế độ chưa tới ngày mở
+	}
+	mid, side, lead := "", 0, false
+	if w.gvg != nil {
+		var err error
+		if mid, side, lead, err = w.gvg.joinInfo(s, m.Mode); err != nil {
+			return err
+		}
 	}
 	mapN, _ := strconv.Atoi(m.Map)
 	if mapN < 0 || mapN > 2 {
@@ -142,11 +174,12 @@ func (w *WorldRelay) Join(s *Session, m worldJoinMsg) error {
 		}
 	}
 	w.hub.mu.Unlock()
+	bag := w.realBag(s.ID, cleanBag(m.Bag))
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	err := w.send(map[string]any{"t": "join", "uid": s.ID, "name": name, "look": look, "mode": m.Mode, "map": mapN,
-		"party": party, "bar": cleanBar(m.Bar), "bag": cleanBag(m.Bag), "role": m.Role})
+		"party": party, "bar": cleanBar(m.Bar), "bag": bag, "role": m.Role, "mid": mid, "side": side, "lead": lead})
 	if err != nil {
 		return err
 	}
@@ -252,6 +285,25 @@ func cleanWorldInput(in map[string]any) map[string]any {
 	return out
 }
 
+// realBag: túi mang vào không nhiều hơn túi thật ở server (máy sửa khai 999 Khiên). Không đọc được hồ sơ thì vào tay không.
+func (w *WorldRelay) realBag(id int64, bag map[string]int) map[string]int {
+	if w.stock == nil || len(bag) == 0 {
+		return bag
+	}
+	have, err := w.stock(id)
+	if err != nil {
+		log.Printf("rooms: đọc túi đồ của %d: %v", id, err)
+	}
+	for k, n := range bag {
+		if real := int(min(have[k], 999)); real <= 0 {
+			delete(bag, k)
+		} else if n > real {
+			bag[k] = real
+		}
+	}
+	return bag
+}
+
 // thanh vật phẩm: tối đa 12 mã món (chữ thường, số, _)
 func cleanBar(in []string) []string {
 	out := []string{}
@@ -338,8 +390,43 @@ func (w *WorldRelay) fromEngine(msg []byte) {
 		UID  json.RawMessage `json:"uid"`
 		S    string          `json:"s"`
 		Code string          `json:"code"`
+		Mid  string          `json:"mid"`
+		Win  int             `json:"win"`
+		Pts  []int           `json:"score"`
+		Sec  int             `json:"sec"`
+		Mode string          `json:"mode"`
+		Ps   []struct {
+			UID     int64 `json:"uid"`
+			Win     bool  `json:"win"`
+			Kills   int   `json:"kills"`
+			Boxes   int   `json:"boxes"`
+			Rescues int   `json:"rescues"`
+		} `json:"players"`
 	}
 	if json.Unmarshal(msg, &m) != nil {
+		return
+	}
+	if m.T == "gvg_over" {
+		if w.gvg != nil {
+			w.gvg.Over(m.Mid, m.Win, m.Pts, m.Sec)
+		}
+		return
+	}
+	if m.T == "wround" {
+		if w.event == nil || (!worldModes[m.Mode] && m.Mode != "guild") {
+			return
+		}
+		e := eventMatch{Mid: "w-" + cleanText(m.Mid, 48) + "@" + runNonce, Mode: "w:" + m.Mode, Sec: m.Sec}
+		w.mu.Lock()
+		for _, p := range m.Ps {
+			if w.members[p.UID] != nil {
+				e.Players = append(e.Players, eventPlayer{ID: p.UID, Win: p.Win, Kills: p.Kills, Boxes: p.Boxes, Rescues: p.Rescues})
+			}
+		}
+		w.mu.Unlock()
+		if len(e.Players) > 0 {
+			go w.event(e)
+		}
 		return
 	}
 	uid, err := strconv.ParseInt(string(m.UID), 10, 64)

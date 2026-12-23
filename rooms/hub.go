@@ -57,10 +57,14 @@ type Session struct {
 	kicked         chan struct{}
 	kickOnce       sync.Once
 	lastChat       time.Time
-	lastInvite     time.Time         // lời mời giao dịch gần nhất (trade.go: chống mời dồn dập)
-	lastRoomInvite time.Time         // lời mời vào phòng gần nhất (invite.go)
+	lastGChat      time.Time // tin chat hội gần nhất (guild.go)
+	lastInvite     time.Time // lời mời giao dịch gần nhất (trade.go: chống mời dồn dập)
+	lastRoomInvite time.Time // lời mời vào phòng gần nhất (invite.go)
+	heavy          float64   // lượt còn lại của việc nặng (heavyOK)
+	heavyAt        time.Time
 	Look           map[string]string // ngoại hình trong sảnh: "char" + đồ đang mặc (slot -> mã món), do client gửi
 	Issued         time.Time         // iat của access token; máy đăng nhập sau có iat mới hơn
+	gvg            string            // mã phòng Đấu Bang Hội đang ở (gvg.go), rỗng = không
 	replaced       bool              // bị máy khác (cùng tài khoản) đăng nhập đè
 }
 
@@ -110,6 +114,10 @@ type Hub struct {
 	engine    EngineLink // matchd (nil = chưa nối: dùng trận thử đơn giản)
 	matchSeq  int
 	latest    map[int64]time.Time // iat mới nhất đã vào của mỗi tài khoản: token cũ hơn = máy cũ, không cho nối lại
+	// matchOver (tùy chọn): trận matchd kết thúc -> điểm hội từng người (guild.go). Gọi trong goroutine riêng.
+	matchOver func(mid string, pts map[int64]int)
+	// matchEvent (tùy chọn): số liệu trận cho điểm danh / nhiệm vụ (event.go). Gọi trong goroutine riêng.
+	matchEvent func(e eventMatch)
 }
 
 func NewHub(seed int64) *Hub {
@@ -128,6 +136,26 @@ func (h *Hub) sendLocked(s *Session, v any) {
 	default:
 		s.kick() // đọc chậm: ngắt để không chặn các người khác
 	}
+}
+
+// heavyOK: việc phải hỏi server tài khoản / database (phòng hội, vào bản đồ lớn): liền tay heavyBurst lần, sau đó 1 lần/giây.
+// Không có mức này thì một máy gửi 40 tin/giây là 40 truy vấn/giây.
+const heavyBurst = 8
+
+func (h *Hub) heavyOK(s *Session, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s.heavyAt.IsZero() {
+		s.heavy = heavyBurst
+	} else {
+		s.heavy = math.Min(heavyBurst, s.heavy+now.Sub(s.heavyAt).Seconds())
+	}
+	s.heavyAt = now
+	if s.heavy < 1 {
+		return false
+	}
+	s.heavy--
+	return true
 }
 
 // Send gửi riêng một tin cho một phiên (ví dụ lỗi trả về người gửi).
@@ -230,6 +258,8 @@ func (h *Hub) hallSnapshotLocked() map[string]any {
 		code := ""
 		if s.Room != nil {
 			code = s.Room.Code
+		} else if s.gvg != "" {
+			code = s.gvg
 		}
 		players = append(players, map[string]any{"id": s.ID, "name": s.Name, "x": round4(s.X), "y": round4(s.Y), "room": code, "look": s.Look})
 	}
@@ -291,7 +321,7 @@ func (h *Hub) CreateRoom(s *Session, title, mode, mapID string, max int) (string
 	if h.sessions[s.ID] != s {
 		return "", errNotFound
 	}
-	if s.Room != nil {
+	if s.Room != nil || s.gvg != "" {
 		return "", errInRoom
 	}
 	r := &Room{Code: h.newCodeLocked(), Title: title, Mode: mode, Map: mapID, Max: max, Host: s.ID, Members: []*Session{s}}
@@ -320,7 +350,7 @@ func (h *Hub) JoinRoom(s *Session, code string) error {
 	if h.sessions[s.ID] != s {
 		return errNotFound
 	}
-	if s.Room != nil {
+	if s.Room != nil || s.gvg != "" {
 		return errInRoom
 	}
 	r := h.rooms[code]

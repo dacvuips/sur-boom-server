@@ -76,14 +76,16 @@ func (s *server) handlePutProfile(w http.ResponseWriter, r *http.Request) error 
 	var rev int64
 	var raw []byte
 	var updated time.Time
-	err = tx.QueryRow(ctx, `SELECT rev, data, updated_at FROM profiles WHERE account_id=$1 FOR UPDATE`, a.ID).Scan(&rev, &raw, &updated)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := tx.Exec(ctx, `INSERT INTO profiles(account_id) VALUES ($1)`, a.ID); err != nil {
-			return err
-		}
-		rev, raw, updated = 0, []byte("{}"), time.Now()
-	} else if err != nil {
+	var bank guardBank
+	// hai máy cùng lưu lần đầu: ON CONFLICT để máy sau chờ rồi nhận 409, không lỗi 500
+	if _, err := tx.Exec(ctx, `INSERT INTO profiles(account_id) VALUES ($1) ON CONFLICT DO NOTHING`, a.ID); err != nil {
 		return err
+	}
+	if err := tx.QueryRow(ctx, `SELECT rev, data, updated_at, guard FROM profiles WHERE account_id=$1 FOR UPDATE`, a.ID).Scan(&rev, &raw, &updated, &bank); err != nil {
+		return err
+	}
+	if bank.At == 0 { // hồ sơ mới, hoặc có từ trước khi có hạn mức
+		bank = *newGuardBank(updated)
 	}
 	var old map[string]any
 	if err := json.Unmarshal(raw, &old); err != nil {
@@ -94,12 +96,12 @@ func (s *server) handlePutProfile(w http.ResponseWriter, r *http.Request) error 
 		return writeJSON(w, http.StatusConflict, map[string]any{"code": "rev_conflict",
 			"message": "Hồ sơ vừa được lưu từ máy khác", "rev": rev, "data": old})
 	}
-	kept, vs := guardProfile(old, sent, time.Since(updated), s.isGM(a))
+	kept, vs := guardProfile(old, sent, &bank, time.Now(), s.isGM(a))
 	out, err := json.Marshal(kept)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE profiles SET rev=rev+1, data=$2, updated_at=now() WHERE account_id=$1`, a.ID, out); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE profiles SET rev=rev+1, data=$2, guard=$3, updated_at=now() WHERE account_id=$1`, a.ID, out, bank); err != nil {
 		return err
 	}
 	if len(vs) > 0 {

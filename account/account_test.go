@@ -104,13 +104,13 @@ func TestGuardProfile(t *testing.T) {
 	old := map[string]any{"coins": 1000.0, "xu": 10.0, "cash": 50.0, "level": 5.0, "rp": 1200.0, "owned": []any{"a"}}
 	// Lưu bình thường sau 2 phút: giữ nguyên.
 	sent := map[string]any{"coins": 2500.0, "xu": 20.0, "cash": 40.0, "level": 6.0, "rp": 1230.0, "owned": []any{"a"}}
-	out, vs := guardProfile(old, sent, 2*time.Minute, false)
+	out, vs := guardAfter(old, sent, 2*time.Minute, false)
 	if len(vs) != 0 || out["coins"] != int64(2500) || out["cash"] != int64(40) {
 		t.Fatalf("lưu hợp lệ bị cắt: %v %v", vs, out)
 	}
 	// Tự cộng Coin, 💧 khổng lồ, cấp tối đa, số âm, chuỗi: bị cắt.
 	sent = map[string]any{"coins": 9e8, "xu": -5.0, "cash": 99999.0, "level": 720.0, "rp": "x"}
-	out, vs = guardProfile(old, sent, 0, false)
+	out, vs = guardAfter(old, sent, 0, false)
 	if out["cash"] != int64(50) || out["coins"] != int64(3000) || out["xu"] != int64(10) || out["level"] != int64(8) || out["rp"] != int64(1200) {
 		t.Fatalf("không cắt đúng: %v", out)
 	}
@@ -118,12 +118,12 @@ func TestGuardProfile(t *testing.T) {
 		t.Fatalf("muốn 5 vi phạm, có %d: %v", len(vs), vs)
 	}
 	// Bỏ trường cash để xoá giới hạn: server giữ giá trị cũ.
-	out, _ = guardProfile(old, map[string]any{"coins": 1000.0}, time.Minute, false)
+	out, _ = guardAfter(old, map[string]any{"coins": 1000.0}, time.Minute, false)
 	if out["cash"] != int64(50) {
 		t.Fatalf("mất cash khi game không gửi: %v", out["cash"])
 	}
 	// GM không bị kiểm tra.
-	out, vs = guardProfile(old, map[string]any{"coins": 9e8}, 0, true)
+	out, vs = guardAfter(old, map[string]any{"coins": 9e8}, 0, true)
 	if len(vs) != 0 || out["coins"] != 9e8 {
 		t.Fatal("GM bị cắt")
 	}

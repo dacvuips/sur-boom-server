@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // Bạn bè (friends.go) với Postgres thật — cần TEST_DATABASE_URL như economy_test.go.
@@ -145,5 +147,51 @@ func TestFriendBadTarget(t *testing.T) {
 	}
 	if _, got := callFriend(t, s, s.handleFriendAdd, "POST", "/v1/friends/add", a.ID, map[string]any{"id": 999999}); got["code"] != "friend_none" {
 		t.Fatalf("id không có: %v", got)
+	}
+}
+
+// Mời lặp lại không làm máy người kia báo liên tục; người GỬI đã đủ bạn thì người nhận không bấm đồng ý thêm được.
+func TestFriendLimits(t *testing.T) {
+	s := testDB(t)
+	ctx := context.Background()
+	a, b := newAcc(t, s, map[string]any{}), newAcc(t, s, map[string]any{})
+	conn, err := s.db.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "LISTEN "+notifyChannel); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		callFriend(t, s, s.handleFriendAdd, "POST", "/v1/friends/add", a.ID, map[string]any{"id": b.ID})
+	}
+	n := 0
+	for {
+		c, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+		_, err := conn.Conn().WaitForNotification(c)
+		stop()
+		if err != nil {
+			break
+		}
+		n++
+	}
+	if n != 1 {
+		t.Fatalf("mời 5 lần báo %d lần", n)
+	}
+	if _, err := s.db.Exec(ctx, `WITH x AS (INSERT INTO accounts(username, password_hash) SELECT 'ban'||g, 'x' FROM generate_series(1,$2::int) g RETURNING id)
+		INSERT INTO friends(account_id, friend_id) SELECT $1, id FROM x`, a.ID, maxFriends); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := callFriend(t, s, s.handleFriendAnswer, "POST", "/v1/friends/answer", b.ID, map[string]any{"id": a.ID, "ok": true}); st == 200 {
+		t.Fatalf("vượt %d bạn: %v", maxFriends, out)
+	}
+	s.nagRL = newRateLimiter(10, 2)
+	last := 0
+	for i := 0; i < 3; i++ {
+		last, _ = callFriend(t, s, s.handleFriendAdd, "POST", "/v1/friends/add", b.ID, map[string]any{"id": a.ID})
+	}
+	if last != 429 {
+		t.Fatalf("mời dồn dập không bị chặn: %d", last)
 	}
 }

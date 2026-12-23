@@ -749,7 +749,7 @@ func TestNetMatchRelay(t *testing.T) {
 	if !hasMsg(b, "mstate") {
 		t.Fatal("người trong phòng phải nhận trạng thái trận")
 	}
-	h.EngineOver(h.rooms[code].mid)
+	h.EngineOver(h.rooms[code].mid, nil)
 	if h.rooms[code].Playing {
 		t.Fatal("hết trận: phòng về chờ")
 	}
