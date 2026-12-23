@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -149,7 +148,7 @@ func TestShopBuySell(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := loadProf(t, s, a.ID)
-	if got.hasOwned(own.ID) || got.equip()[own.EquipKey] != nil || got.num("coins") != int64(math.Floor(float64(own.Price)*sellBackRate)) {
+	if got.hasOwned(own.ID) || got.equip()[own.EquipKey] != nil || got.num("coins") != maxi64(1, own.Price*sellBackPercent/100) {
 		t.Fatalf("bán lại sai: %+v", got.data)
 	}
 }
@@ -419,4 +418,11 @@ func accessTok(t *testing.T, s *server, id int64) string {
 		t.Fatal(err)
 	}
 	return tok
+}
+
+func maxi64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }

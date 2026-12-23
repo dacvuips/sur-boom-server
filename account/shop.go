@@ -1,7 +1,6 @@
 package main
 
 import (
-	"math"
 	"net/http"
 	"slices"
 
@@ -10,14 +9,16 @@ import (
 
 // Siêu Thị và ví do server giữ (game không tự cộng / trừ tiền nữa):
 //   POST /v1/shop/buy       {item, qty}       mua bằng 💧 theo catalog.json (đồ trang trí: 1 cái, mặc luôn; vật phẩm: qty cái)
-//   POST /v1/shop/sell      {item, qty}       bán lại cho Siêu Thị: nhận sellBackRate × giá 💧
+//   POST /v1/shop/sell      {item, qty}       bán lại cho Siêu Thị: nhận sellBackPercent % giá 💧
 //   POST /v1/wallet/exchange {from, n}        from "coins": nhận n Xu (trả n × xu_drops 💧); "cash": trả n Coin, nhận n × xu_per_cash Xu
 //   POST /v1/wallet/topup   {n}               nạp thử Coin — chỉ tài khoản GM
 // Mọi API trả {rev, data} = hồ sơ sau khi đổi (như GET /v1/profile).
 
 const (
-	sellBackRate = 0.25 // bán lại Siêu Thị: 25% giá (thấp hơn giá sàn Chợ 30% -> không mua đi bán lại ăn lời)
-	maxBuyQty    = 99
+	// bán lại Siêu Thị: 1% giá gốc (rất thấp so với giá sàn Chợ 30% -> bán cho người chơi khác vẫn hơn hẳn).
+	// Tính bằng số nguyên cho khớp đúng với máy người chơi (lobby_screen.gd), ít nhất 1 💧 mỗi món.
+	sellBackPercent = 1
+	maxBuyQty       = 99
 )
 
 var (
@@ -133,7 +134,11 @@ func (s *server) handleShopSell(w http.ResponseWriter, r *http.Request) error {
 	if qty < 1 || qty > 9999 || (!it.stock() && qty != 1) {
 		return errBadQty
 	}
-	gain := int64(math.Floor(float64(it.Price)*sellBackRate)) * qty
+	unit := it.Price * sellBackPercent / 100
+	if unit < 1 {
+		unit = 1
+	}
+	gain := unit * qty
 	var p *gameProfile
 	err = s.inTx(r.Context(), func(tx pgx.Tx) error {
 		var err error
