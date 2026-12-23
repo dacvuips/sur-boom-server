@@ -35,6 +35,10 @@ type Config struct {
 	// Thư mục bản cài game: manifest.json (+ manifest.json.sig) và files/*.pck. Caddy phục vụ files/, server chỉ
 	// đọc manifest. Rỗng = tắt /v1/client/manifest.
 	ClientDir string
+
+	// Khóa dùng chung giữa các server trong mạng nội bộ (= MATCHD_SECRET): server phòng gọi /internal/trade.
+	// Rỗng = tắt giao dịch trực tiếp giữa người chơi.
+	InternalSecret string
 }
 
 func loadConfig() Config {
@@ -52,6 +56,7 @@ func loadConfig() Config {
 		RateLimitIPPerMin: envInt("RATE_LIMIT_IP_PER_MIN", 60),
 		GMAccounts:        splitList(strings.ToLower(env("GM_ACCOUNTS", ""))),
 		ClientDir:         env("CLIENT_DIR", ""),
+		InternalSecret:    env("MATCHD_SECRET", ""),
 	}
 	if c.DatabaseURL == "" {
 		log.Fatal("thiếu DATABASE_URL")

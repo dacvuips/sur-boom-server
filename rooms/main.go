@@ -77,6 +77,7 @@ type server struct {
 	// MATCHD_SECRET: khóa dùng chung với matchd (trận theo luật game); rỗng = tắt /matchd
 	matchdSecret string
 	world        *WorldRelay // bản đồ lớn chơi chung (world.go)
+	trade        *TradeRelay // giao dịch trực tiếp 2 người (trade.go)
 }
 
 type inMsg struct {
@@ -94,6 +95,10 @@ type inMsg struct {
 	DY    int               `json:"dy"`
 	Look  map[string]string `json:"look"`
 	Inp   map[string]any    `json:"inp"`
+	To    int64             `json:"to"`    // whisper / trade_invite: id người nhận
+	OK    bool              `json:"ok"`    // trade_answer
+	Items []TradeGood       `json:"items"` // trade_offer
+	Xu    int64             `json:"xu"`    // trade_offer
 }
 
 func (s *server) nameOf(ctx context.Context, id int64) string {
@@ -148,6 +153,9 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.hub.Disconnect(sess)
+	if s.trade != nil {
+		defer s.trade.Leave(sess) // ngắt kết nối: huỷ giao dịch đang dở
+	}
 	if s.world != nil {
 		defer s.world.Leave(sess) // ngắt kết nối: rời bản đồ lớn
 	}
@@ -222,6 +230,8 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 		return
 	case "chat":
 		err = s.hub.Chat(sess, m.Text, time.Now())
+	case "whisper": // tán gẫu riêng (trade.go)
+		err = s.hub.Whisper(sess, m.To, m.Text, time.Now())
 	case "room_create":
 		_, err = s.hub.CreateRoom(sess, m.Title, m.Mode, m.Map, m.Max)
 	case "room_join":
@@ -248,6 +258,12 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 		}
 		return
 	default:
+		if s.trade != nil {
+			if ok, e := s.trade.Dispatch(sess, m.T, m); ok { // trade_invite / answer / offer / lock / confirm / cancel
+				err = e
+				break
+			}
+		}
 		if s.world != nil {
 			if ok, e := s.world.Dispatch(sess, m.T, raw); ok { // world_join / world_input / world_leave
 				err = e
@@ -293,11 +309,13 @@ func main() {
 	}
 
 	s := &server{hub: hub, v: v, names: names, origins: origins, market: market, matchdSecret: env("MATCHD_SECRET", ""), world: NewWorldRelay(hub)}
+	s.trade = NewTradeRelay(hub, accountSettler(env("ACCOUNT_URL", "http://account:8080"), s.matchdSecret))
 	go func() {
 		t := time.NewTicker(tickInterval)
 		defer t.Stop()
 		for range t.C {
 			s.hub.Tick(tickInterval.Seconds())
+			s.trade.Sweep() // lời mời giao dịch quá hạn
 		}
 	}()
 

@@ -90,6 +90,7 @@ func main() {
 	}
 	// Chỉ Caddy gọi (Caddyfile chặn /internal/* từ ngoài).
 	mux.HandleFunc("GET /internal/authz/pack", s.handlePackAuthz)
+	mux.HandleFunc("POST /internal/trade", wrap(s.handleInternalTrade)) // server phòng: chốt giao dịch 2 người (trade.go)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

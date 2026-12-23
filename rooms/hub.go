@@ -49,17 +49,18 @@ const (
 
 // Session: một kết nối WebSocket đã xác thực.
 type Session struct {
-	ID       int64
-	Name     string
-	X, Y     float64 // vị trí trong sảnh, chuẩn hoá 0..1
-	Room     *Room   // nil = đang ở sảnh
-	out      chan []byte
-	kicked   chan struct{}
-	kickOnce sync.Once
-	lastChat time.Time
-	Look     map[string]string // ngoại hình trong sảnh: "char" + đồ đang mặc (slot -> mã món), do client gửi
-	Issued   time.Time         // iat của access token; máy đăng nhập sau có iat mới hơn
-	replaced bool              // bị máy khác (cùng tài khoản) đăng nhập đè
+	ID         int64
+	Name       string
+	X, Y       float64 // vị trí trong sảnh, chuẩn hoá 0..1
+	Room       *Room   // nil = đang ở sảnh
+	out        chan []byte
+	kicked     chan struct{}
+	kickOnce   sync.Once
+	lastChat   time.Time
+	lastInvite time.Time         // lời mời giao dịch gần nhất (trade.go: chống mời dồn dập)
+	Look       map[string]string // ngoại hình trong sảnh: "char" + đồ đang mặc (slot -> mã món), do client gửi
+	Issued     time.Time         // iat của access token; máy đăng nhập sau có iat mới hơn
+	replaced   bool              // bị máy khác (cùng tài khoản) đăng nhập đè
 }
 
 func NewSession(id int64, name string) *Session {
