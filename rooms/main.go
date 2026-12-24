@@ -109,12 +109,15 @@ type inMsg struct {
 	Mode  string            `json:"mode"`
 	Map   string            `json:"map"`
 	Max   int               `json:"max"`
+	World *int              `json:"world"` // room_set: bản đồ lớn 0..2
+	Team  int               `json:"team"`  // room_team
+	Role  string            `json:"role"`  // room_role
 	DX    int               `json:"dx"`
 	DY    int               `json:"dy"`
 	Look  map[string]string `json:"look"`
 	Inp   map[string]any    `json:"inp"`
 	To    int64             `json:"to"`    // whisper / trade_invite / room_invite: id người nhận
-	OK    bool              `json:"ok"`    // trade_answer / room_invite_answer
+	OK    bool              `json:"ok"`    // trade_answer / room_invite_answer / room_ready
 	Tos   []int64           `json:"tos"`   // gvg_invite
 	Busy  bool              `json:"busy"`  // gvg_answer: máy tự từ chối vì đang ở trong trận
 	Items []TradeGood       `json:"items"` // trade_offer
@@ -292,8 +295,18 @@ func (s *server) dispatch(sess *Session, raw []byte) {
 		err = s.hub.JoinRoom(sess, strings.TrimSpace(m.Code))
 	case "room_leave":
 		err = s.hub.LeaveRoom(sess)
+	case "room_ready": // bấm / bỏ SẴN SÀNG trong phòng chờ
+		err = s.hub.SetReady(sess, m.OK)
 	case "room_start":
-		err = s.hub.StartMatch(sess)
+		err = s.hub.StartMatchOn(sess, m.Map)
+	case "room_set": // chủ phòng đổi bản đồ / chế độ / tên / số người
+		err = s.hub.SetRoom(sess, RoomSet{Title: m.Title, Mode: m.Mode, Map: m.Map, Max: m.Max, World: m.World})
+	case "room_team": // đổi đội của mình
+		err = s.hub.SetTeam(sess, m.Team)
+	case "room_role": // vai Anh Hùng của mình
+		err = s.hub.SetRole(sess, m.Role)
+	case "room_chat":
+		err = s.hub.RoomChat(sess, m.Text, time.Now())
 	case "input":
 		err = s.hub.Input(sess, m.DX, m.DY)
 	case "minput": // lệnh trong trận theo luật game (matchd)
@@ -363,6 +376,7 @@ func main() {
 	}
 
 	hub := NewHub(time.Now().UnixNano())
+	hub.needEngine = env("MATCHD_SECRET", "") != ""
 	market := NewMarketRelay(hub)
 	var names Namer = fallbackNamer{}
 	if dsn := env("DATABASE_URL", ""); dsn != "" {

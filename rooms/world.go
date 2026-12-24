@@ -171,6 +171,10 @@ func (w *WorldRelay) Join(s *Session, m worldJoinMsg) error {
 					others = append(others, o)
 				}
 			}
+			if len(r.ready) > 0 { // cả phòng vào bản đồ lớn: lần sau bấm sẵn sàng lại
+				r.ready = nil
+				w.hub.broadcastLocked(r.Members, map[string]any{"t": "room", "room": w.hub.roomStateLocked(r)})
+			}
 		}
 	}
 	w.hub.mu.Unlock()

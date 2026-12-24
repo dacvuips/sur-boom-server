@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"maps"
 	"math"
 	"math/rand"
 	"regexp"
@@ -18,6 +19,9 @@ import (
 )
 
 const (
+	maxTeams      = 8 // số màu đội (Modes.TEAMS của game)
+	maxWorldMap   = 2 // bản đồ lớn: 0 = tự động, 1, 2
+	randomMap     = "random"
 	maxRoomSize   = 4   // yêu cầu: tối đa 4 người mỗi phòng
 	maxTitleRunes = 40  // tên phòng
 	maxChatRunes  = 120 // chat sảnh
@@ -46,6 +50,7 @@ const (
 	errBadRoom     codeErr = "bad_room"
 	errNoPlayers   codeErr = "no_players"
 	errAlreadyLive codeErr = "already_playing"
+	errTooSmall    codeErr = "room_too_small" // giảm số người tối đa xuống dưới số người đang ở trong phòng
 )
 
 // Session: một kết nối WebSocket đã xác thực.
@@ -64,6 +69,7 @@ type Session struct {
 	heavy          float64   // lượt còn lại của việc nặng (heavyOK)
 	heavyAt        time.Time
 	Look           map[string]string // ngoại hình trong sảnh: "char" + đồ đang mặc (slot -> mã món), do client gửi
+	Role           string            // vai Anh Hùng: "warrior" / "mage" (rỗng = warrior), giữ suốt phiên
 	Issued         time.Time         // iat của access token; máy đăng nhập sau có iat mới hơn
 	gvg            string            // mã phòng Đấu Bang Hội đang ở (gvg.go), rỗng = không
 	replaced       bool              // bị máy khác (cùng tài khoản) đăng nhập đè
@@ -93,11 +99,14 @@ type Room struct {
 	Code    string
 	Title   string
 	Mode    string
-	Map     string
+	Map     string // mã bản đồ, hoặc randomMap (máy chủ phòng bốc bản đồ lúc bắt đầu)
+	World   int    // chế độ bản đồ lớn: 0 = tự động, 1, 2
 	Max     int
 	Host    int64
 	Members []*Session
 	Playing bool
+	ready   map[int64]bool // ai đã bấm SẴN SÀNG (chỉ để hiện cho cả phòng); vào trận thì xoá
+	teams   map[int64]int  // đội từng người 0..maxTeams-1; chế độ 2 đội: chẵn = Đỏ, lẻ = Xanh (match_server.gd room_team)
 	match   *match
 	// trận theo luật game (matchd): mã trận, chỗ của từng người
 	netMatch bool
@@ -106,15 +115,16 @@ type Room struct {
 }
 
 type Hub struct {
-	mu        sync.Mutex
-	sessions  map[int64]*Session
-	rooms     map[string]*Room
-	rng       *rand.Rand
-	hallDirty bool
-	tickCount int
-	engine    EngineLink // matchd (nil = chưa nối: dùng trận thử đơn giản)
-	matchSeq  int
-	latest    map[int64]time.Time // iat mới nhất đã vào của mỗi tài khoản: token cũ hơn = máy cũ, không cho nối lại
+	mu         sync.Mutex
+	sessions   map[int64]*Session
+	rooms      map[string]*Room
+	rng        *rand.Rand
+	hallDirty  bool
+	tickCount  int
+	engine     EngineLink // matchd (nil = chưa nối: dùng trận thử đơn giản)
+	needEngine bool       // server có cấu hình matchd: matchd chưa nối thì báo no_engine, không chạy trận thử
+	matchSeq   int
+	latest     map[int64]time.Time // iat mới nhất đã vào của mỗi tài khoản: token cũ hơn = máy cũ, không cho nối lại
 	// matchOver (tùy chọn): trận matchd kết thúc -> điểm hội từng người (guild.go). Gọi trong goroutine riêng.
 	matchOver func(mid string, pts map[int64]int)
 	// matchEvent (tùy chọn): số liệu trận cho điểm danh / nhiệm vụ (event.go). Gọi trong goroutine riêng.
@@ -278,13 +288,13 @@ func (h *Hub) hallSnapshotLocked() map[string]any {
 
 func roomSummary(r *Room) map[string]any {
 	return map[string]any{"code": r.Code, "title": r.Title, "mode": r.Mode, "map": r.Map, "max": r.Max,
-		"count": len(r.Members), "host": r.Host, "playing": r.Playing}
+		"world": r.World, "count": len(r.Members), "host": r.Host, "playing": r.Playing}
 }
 
 func (h *Hub) roomStateLocked(r *Room) map[string]any {
 	members := make([]map[string]any, 0, len(r.Members))
 	for _, m := range r.Members {
-		members = append(members, map[string]any{"id": m.ID, "name": m.Name, "host": m.ID == r.Host, "char": m.Look["char"]})
+		members = append(members, map[string]any{"id": m.ID, "name": m.Name, "host": m.ID == r.Host, "char": m.Look["char"], "look": m.Look, "role": m.heroRole(), "ready": r.ready[m.ID], "team": r.teams[m.ID]})
 	}
 	st := roomSummary(r)
 	st["members"] = members
@@ -313,7 +323,8 @@ func (h *Hub) newCodeLocked() string {
 
 // CreateRoom: người đang ở sảnh tạo phòng mới và thành host.
 func (h *Hub) CreateRoom(s *Session, title, mode, mapID string, max int) (string, error) {
-	if !idPattern.MatchString(mode) || !idPattern.MatchString(mapID) || max < 2 || max > maxRoomSize {
+	if !idPattern.MatchString(mode) || !idPattern.MatchString(mapID) || max < 1 || // 1: đi bản đồ lớn một mình
+		max > maxRoomSize {
 		return "", errBadRoom
 	}
 	title = cleanText(title, maxTitleRunes)
@@ -331,6 +342,7 @@ func (h *Hub) CreateRoom(s *Session, title, mode, mapID string, max int) (string
 	r := &Room{Code: h.newCodeLocked(), Title: title, Mode: mode, Map: mapID, Max: max, Host: s.ID, Members: []*Session{s}}
 	h.rooms[r.Code] = r
 	s.Room = r
+	r.seat(s)
 	h.broadcastRoomLocked(r)
 	return r.Code, nil
 }
@@ -368,7 +380,164 @@ func (h *Hub) JoinRoom(s *Session, code string) error {
 	}
 	r.Members = append(r.Members, s)
 	s.Room = r
+	r.seat(s)
 	h.broadcastRoomLocked(r)
+	return nil
+}
+
+// SetReady: người trong phòng bấm / bỏ SẴN SÀNG. Báo cả phòng khi có đổi. Đang chơi hoặc là chủ phòng thì không tính.
+func (h *Hub) SetReady(s *Session, on bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := s.Room
+	if r == nil {
+		return errNotInRoom
+	}
+	if r.Playing {
+		return errPlaying
+	}
+	if r.Host == s.ID || r.ready[s.ID] == on {
+		return nil
+	}
+	if r.ready == nil {
+		r.ready = map[int64]bool{}
+	}
+	r.ready[s.ID] = on
+	h.broadcastLocked(r.Members, map[string]any{"t": "room", "room": h.roomStateLocked(r)})
+	return nil
+}
+
+// seat: người mới vào nhận đội còn trống nhỏ nhất (đấu tự do mỗi người một màu, chế độ 2 đội tự chia đều).
+func (r *Room) seat(s *Session) {
+	if r.teams == nil {
+		r.teams = map[int64]int{}
+	}
+	used := map[int]bool{}
+	for id, t := range r.teams {
+		if id != s.ID {
+			used[t] = true
+		}
+	}
+	t := 0
+	for used[t] {
+		t++
+	}
+	r.teams[s.ID] = t
+}
+
+// SetTeam: đổi đội của CHÍNH MÌNH trong phòng chờ.
+func (h *Hub) SetTeam(s *Session, team int) error {
+	if team < 0 || team >= maxTeams {
+		return errBadInput
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := s.Room
+	if r == nil {
+		return errNotInRoom
+	}
+	if r.Playing {
+		return errPlaying
+	}
+	if r.teams[s.ID] == team {
+		return nil
+	}
+	r.teams[s.ID] = team
+	h.broadcastLocked(r.Members, map[string]any{"t": "room", "room": h.roomStateLocked(r)})
+	return nil
+}
+
+func (s *Session) heroRole() string {
+	if s.Role == "" {
+		return "warrior"
+	}
+	return s.Role
+}
+
+// SetRole: chọn vai Anh Hùng của mình; đang trong phòng thì cả phòng thấy. Trận đang chạy giữ vai cũ.
+func (h *Hub) SetRole(s *Session, role string) error {
+	if role != "warrior" && role != "mage" {
+		return errBadInput
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	changed := s.heroRole() != role
+	s.Role = role
+	if r := s.Room; r != nil && changed {
+		h.broadcastLocked(r.Members, map[string]any{"t": "room", "room": h.roomStateLocked(r)})
+	}
+	return nil
+}
+
+// RoomSet: thông tin phòng chủ phòng muốn đổi. Trống / 0 / nil = giữ nguyên.
+type RoomSet struct {
+	Title, Mode, Map string
+	Max              int
+	World            *int
+}
+
+// SetRoom: chủ phòng đổi bản đồ, chế độ, tên, số người. Sai một mục thì không đổi mục nào. Đổi chế độ thì chia lại đội.
+func (h *Hub) SetRoom(s *Session, c RoomSet) error {
+	if c.Mode != "" && !idPattern.MatchString(c.Mode) || c.Map != "" && !idPattern.MatchString(c.Map) ||
+		c.Max != 0 && (c.Max < 1 || c.Max > maxRoomSize) || c.World != nil && (*c.World < 0 || *c.World > maxWorldMap) {
+		return errBadRoom
+	}
+	c.Title = cleanText(c.Title, maxTitleRunes)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := s.Room
+	switch {
+	case r == nil:
+		return errNotInRoom
+	case r.Host != s.ID:
+		return errNotHost
+	case r.Playing:
+		return errPlaying
+	case c.Max != 0 && c.Max < len(r.Members):
+		return errTooSmall
+	}
+	changed := false
+	if c.Title != "" && c.Title != r.Title {
+		r.Title, changed = c.Title, true
+	}
+	if c.Map != "" && c.Map != r.Map {
+		r.Map, changed = c.Map, true
+	}
+	if c.Max != 0 && c.Max != r.Max {
+		r.Max, changed = c.Max, true
+	}
+	if c.World != nil && *c.World != r.World {
+		r.World, changed = *c.World, true
+	}
+	if c.Mode != "" && c.Mode != r.Mode {
+		r.Mode, changed = c.Mode, true
+		for i, m := range r.Members {
+			r.teams[m.ID] = i
+		}
+	}
+	if changed {
+		h.broadcastRoomLocked(r)
+	}
+	return nil
+}
+
+// RoomChat: chat trong phòng, chỉ người cùng phòng nhận (kể cả người gửi). Chung mức 1 tin/giây với chat sảnh.
+func (h *Hub) RoomChat(s *Session, text string, now time.Time) error {
+	text = cleanText(text, maxChatRunes)
+	if text == "" {
+		return errEmptyChat
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := s.Room
+	if r == nil {
+		return errNotInRoom
+	}
+	if now.Sub(s.lastChat) < chatInterval {
+		return errChatFast
+	}
+	s.lastChat = now
+	h.broadcastLocked(r.Members, map[string]any{"t": "room_chat", "from": s.ID, "name": s.Name, "text": text})
 	return nil
 }
 
@@ -390,6 +559,8 @@ func (h *Hub) leaveLocked(s *Session) {
 		return
 	}
 	s.Room = nil
+	delete(r.ready, s.ID)
+	delete(r.teams, s.ID)
 	for i, m := range r.Members {
 		if m == s {
 			r.Members = append(r.Members[:i:i], r.Members[i+1:]...)
@@ -415,12 +586,19 @@ func (h *Hub) leaveLocked(s *Session) {
 	}
 	if r.Host == s.ID {
 		r.Host = r.Members[0].ID
+		delete(r.ready, r.Host) // thành chủ phòng: không còn trạng thái sẵn sàng
 	}
 	h.broadcastRoomLocked(r)
 }
 
 // StartMatch: host bắt đầu trận. Trận chạy trên server; client chỉ gửi hướng đi (Input).
-func (h *Hub) StartMatch(s *Session) error {
+func (h *Hub) StartMatch(s *Session) error { return h.StartMatchOn(s, "") }
+
+// StartMatchOn: như StartMatch; pick là bản đồ chủ phòng vừa bốc, chỉ dùng khi phòng đang để bản đồ ngẫu nhiên.
+func (h *Hub) StartMatchOn(s *Session, pick string) error {
+	if pick != "" && !idPattern.MatchString(pick) {
+		return errBadInput
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := s.Room
@@ -437,10 +615,18 @@ func (h *Hub) StartMatch(s *Session) error {
 		return errNoPlayers
 	}
 	if h.engine != nil { // có matchd: trận theo đúng luật game
-		return h.startNetMatchLocked(r)
+		mapID := r.Map
+		if mapID == randomMap && pick != "" {
+			mapID = pick
+		}
+		return h.startNetMatchLocked(r, mapID)
+	}
+	if h.needEngine {
+		return errNoEngine
 	}
 	r.match = newMatch(r.Members)
 	r.Playing = true
+	r.ready = nil
 	h.broadcastLocked(r.Members, map[string]any{"t": "match_start", "room": r.Code, "mode": r.Mode, "map": r.Map,
 		"w": matchW, "h": matchH, "players": r.match.snapshot()["players"]})
 	h.broadcastRoomLocked(r)
@@ -524,8 +710,14 @@ func (h *Hub) SetLook(s *Session, look map[string]string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if maps.Equal(s.Look, clean) {
+		return
+	}
 	s.Look = clean
 	h.hallDirty = true
+	if r := s.Room; r != nil { // đổi nhân vật / đồ trong phòng chờ: cả phòng thấy ngay
+		h.broadcastLocked(r.Members, map[string]any{"t": "room", "room": h.roomStateLocked(r)})
+	}
 }
 
 // cleanText: bỏ ký tự điều khiển, gọn khoảng trắng, cắt theo số ký tự (không cắt giữa ký tự UTF-8).

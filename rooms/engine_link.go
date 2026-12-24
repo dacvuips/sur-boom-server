@@ -92,8 +92,8 @@ func (h *Hub) SetEngine(e EngineLink) {
 	}
 }
 
-// startNetMatchLocked: gửi cấu hình trận cho matchd. Chỗ (slot) theo thứ tự vào phòng.
-func (h *Hub) startNetMatchLocked(r *Room) error {
+// startNetMatchLocked: gửi cấu hình trận cho matchd (mapID: bản đồ của trận này, khác r.Map khi phòng để ngẫu nhiên). Chỗ (slot) theo thứ tự vào phòng.
+func (h *Hub) startNetMatchLocked(r *Room, mapID string) error {
 	if h.engine == nil {
 		return errNoEngine
 	}
@@ -107,14 +107,15 @@ func (h *Hub) startNetMatchLocked(r *Room) error {
 		for k, v := range s.Look {
 			look[k] = v
 		}
-		players = append(players, map[string]any{"slot": i, "id": s.ID, "name": s.Name, "look": look})
+		players = append(players, map[string]any{"slot": i, "id": s.ID, "name": s.Name, "look": look, "team": r.teams[s.ID], "role": s.heroRole()})
 	}
-	cfg := map[string]any{"mode": r.Mode, "map_id": r.Map, "max": r.Max, "players": players}
+	cfg := map[string]any{"mode": r.Mode, "map_id": mapID, "max": r.Max, "players": players}
 	if err := h.engine.Send(map[string]any{"t": "create", "mid": r.mid, "cfg": cfg}); err != nil {
 		return errNoEngine
 	}
 	r.Playing = true
 	r.netMatch = true
+	r.ready = nil // đánh xong về phòng: bấm sẵn sàng lại
 	for _, s := range r.Members {
 		h.sendLocked(s, map[string]any{"t": "match_start", "room": r.Code, "mid": r.mid, "slot": r.slots[s.ID], "cfg": cfg})
 	}

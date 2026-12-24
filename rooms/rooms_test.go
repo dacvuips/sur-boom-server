@@ -783,3 +783,347 @@ func TestInputSeq(t *testing.T) {
 		}
 	}
 }
+
+// Sẵn sàng: cả phòng (nhất là chủ phòng) phải thấy; rời phòng, đổi chủ, vào trận thì mất.
+func TestRoomReady(t *testing.T) {
+	h := NewHub(5)
+	host, g := NewSession(1, "Host"), NewSession(2, "G")
+	h.Connect(host)
+	h.Connect(g)
+	if err := h.SetReady(g, true); err != errNotInRoom {
+		t.Fatalf("ngoài phòng: %v", err)
+	}
+	code, _ := h.CreateRoom(host, "t", "paint", "m", 4)
+	h.JoinRoom(g, code)
+	// tin "room" mới nhất mà s nhận: id -> sẵn sàng; nil = không có tin nào
+	seen := func(s *Session) map[int64]bool {
+		var out map[int64]bool
+		for {
+			select {
+			case b := <-s.Out():
+				var m struct {
+					T    string `json:"t"`
+					Room struct {
+						Members []struct {
+							ID    int64 `json:"id"`
+							Ready bool  `json:"ready"`
+						} `json:"members"`
+					} `json:"room"`
+				}
+				if json.Unmarshal(b, &m) == nil && m.T == "room" {
+					out = map[int64]bool{}
+					for _, x := range m.Room.Members {
+						out[x.ID] = x.Ready
+					}
+				}
+			default:
+				return out
+			}
+		}
+	}
+	if got := seen(host); got == nil || got[2] {
+		t.Fatalf("mới vào phải là chưa sẵn sàng: %v", got)
+	}
+	h.SetReady(g, true)
+	if got := seen(host); !got[2] {
+		t.Fatalf("chủ phòng phải thấy người kia sẵn sàng: %v", got)
+	}
+	h.SetReady(g, true)
+	h.SetReady(host, true)
+	if got := seen(host); got != nil {
+		t.Fatalf("không đổi gì thì không gửi lại: %v", got)
+	}
+	late := NewSessionIn(h, 3, "L")
+	h.JoinRoom(late, code)
+	if got := seen(late); !got[2] || got[3] || got[1] {
+		t.Fatalf("người vào sau phải thấy đúng ai đã sẵn sàng: %v", got)
+	}
+	h.SetReady(g, false)
+	if got := seen(host); got == nil || got[2] {
+		t.Fatalf("bỏ sẵn sàng: %v", got)
+	}
+	h.SetReady(g, true)
+	h.LeaveRoom(g)
+	h.JoinRoom(g, code)
+	if got := seen(host); got[2] {
+		t.Fatal("rời phòng rồi vào lại thì phải bấm lại")
+	}
+	h.SetReady(g, true)
+	h.SetReady(late, true)
+	if err := h.StartMatch(host); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen(host); got[2] || got[3] {
+		t.Fatalf("vào trận thì xoá sẵn sàng: %v", got)
+	}
+	if err := h.SetReady(g, true); err != errPlaying {
+		t.Fatalf("đang chơi: %v", err)
+	}
+	r := h.rooms[code]
+	r.Playing, r.match = false, nil
+	h.SetReady(late, true)
+	h.LeaveRoom(host) // late vào trước g -> thành chủ phòng
+	if got := seen(g); r.Host != 3 || got[3] {
+		t.Fatalf("chủ phòng mới không còn trạng thái sẵn sàng: host %d %v", r.Host, got)
+	}
+}
+
+// tin loại typ mới nhất đang chờ của s (nil = không có); rút hết hàng chờ.
+func lastMsg(s *Session, typ string) map[string]any {
+	var out map[string]any
+	for {
+		select {
+		case b := <-s.Out():
+			var m map[string]any
+			if json.Unmarshal(b, &m) == nil && m["t"] == typ {
+				out = m
+			}
+		default:
+			return out
+		}
+	}
+}
+
+func teamsIn(m map[string]any) map[int64]int {
+	out := map[int64]int{}
+	for _, x := range m["room"].(map[string]any)["members"].([]any) {
+		p := x.(map[string]any)
+		out[int64(p["id"].(float64))] = int(p["team"].(float64))
+	}
+	return out
+}
+
+// Chat trong phòng: cả phòng nhận, người ngoài không; giới hạn chữ và tốc độ.
+func TestRoomChat(t *testing.T) {
+	h := NewHub(6)
+	host, g, out := NewSessionIn(h, 1, "Host"), NewSessionIn(h, 2, "G"), NewSessionIn(h, 3, "Out")
+	now := time.Now()
+	if err := h.RoomChat(g, "a", now); err != errNotInRoom {
+		t.Fatalf("ngoài phòng: %v", err)
+	}
+	code, _ := h.CreateRoom(host, "t", "normal", "m", 4)
+	h.JoinRoom(g, code)
+	if err := h.RoomChat(g, " \n\t ", now); err != errEmptyChat {
+		t.Fatalf("tin rỗng: %v", err)
+	}
+	if err := h.RoomChat(g, "  xin\x00 chào "+strings.Repeat("ạ", 300), now); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Session{host, g} {
+		m := lastMsg(s, "room_chat")
+		if m == nil || m["name"] != "G" || m["from"].(float64) != 2 {
+			t.Fatalf("%s phải nhận chat: %v", s.Name, m)
+		}
+		if txt := m["text"].(string); !strings.HasPrefix(txt, "xin chào") || len([]rune(txt)) != maxChatRunes {
+			t.Fatalf("chữ phải được lọc và cắt: %q", txt)
+		}
+	}
+	if lastMsg(out, "room_chat") != nil {
+		t.Fatal("người ngoài phòng không được nhận")
+	}
+	if err := h.RoomChat(g, "b", now.Add(chatInterval/2)); err != errChatFast {
+		t.Fatalf("quá nhanh: %v", err)
+	}
+	if err := h.RoomChat(g, "b", now.Add(chatInterval)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Chủ phòng đổi thông tin phòng: cả phòng thấy, trận dùng đúng giá trị mới; người khác và dữ liệu xấu bị từ chối.
+func TestRoomSet(t *testing.T) {
+	h := NewHub(7)
+	eng := &fakeEngine{}
+	h.SetEngine(eng)
+	host, g, l := NewSessionIn(h, 1, "Host"), NewSessionIn(h, 2, "G"), NewSessionIn(h, 3, "L")
+	if err := h.SetRoom(host, RoomSet{Map: "m2"}); err != errNotInRoom {
+		t.Fatalf("ngoài phòng: %v", err)
+	}
+	code, _ := h.CreateRoom(host, "cũ", "normal", "m1", 4)
+	h.JoinRoom(g, code)
+	h.JoinRoom(l, code)
+	r := h.rooms[code]
+	if err := h.SetRoom(g, RoomSet{Map: "m2"}); err != errNotHost {
+		t.Fatalf("không phải chủ: %v", err)
+	}
+	n := func(v int) *int { return &v }
+	for _, c := range []RoomSet{{Mode: "Bad Mode"}, {Map: "../x"}, {Max: -1}, {Max: maxRoomSize + 1}, {World: n(-1)}, {World: n(3)}, {Title: "mới", Map: "A"}} {
+		if err := h.SetRoom(host, c); err != errBadRoom {
+			t.Fatalf("%+v: %v", c, err)
+		}
+	}
+	if err := h.SetRoom(host, RoomSet{Title: "mới", Max: 2}); err != errTooSmall {
+		t.Fatalf("ít hơn số người đang có: %v", err)
+	}
+	if r.Title != "cũ" || r.Map != "m1" || r.Max != 4 {
+		t.Fatalf("bị từ chối thì không được đổi gì: %+v", r)
+	}
+	lastMsg(g, "")
+	if err := h.SetRoom(host, RoomSet{Title: " tên\x01 mới ", Mode: "super_cup", Map: "m2", Max: 3, World: n(2)}); err != nil {
+		t.Fatal(err)
+	}
+	m := lastMsg(g, "room")
+	if m == nil {
+		t.Fatal("cả phòng phải được báo")
+	}
+	if x := m["room"].(map[string]any); x["title"] != "tên mới" || x["mode"] != "super_cup" || x["map"] != "m2" || x["max"].(float64) != 3 || x["world"].(float64) != 2 {
+		t.Fatalf("thông tin mới: %v", x)
+	}
+	h.SetRoom(host, RoomSet{Mode: "super_cup", Map: "m2"})
+	h.SetRoom(host, RoomSet{Title: "  "})
+	if lastMsg(g, "room") != nil || r.Title != "tên mới" || r.World != 2 {
+		t.Fatal("không đổi gì thì không gửi lại, mục trống thì giữ nguyên")
+	}
+	h.StartMatchOn(host, "m9") // phòng đã chọn bản đồ: bản đồ kèm theo bị bỏ qua
+	cfg := eng.sent[len(eng.sent)-1]["cfg"].(map[string]any)
+	if cfg["mode"] != "super_cup" || cfg["map_id"] != "m2" {
+		t.Fatalf("trận phải dùng giá trị mới: %v", cfg)
+	}
+	if err := h.SetRoom(host, RoomSet{Map: "m3"}); err != errPlaying {
+		t.Fatalf("đang chơi: %v", err)
+	}
+	h.EngineOver(r.mid, nil)
+	h.SetRoom(host, RoomSet{Map: randomMap})
+	if err := h.StartMatchOn(host, "../x"); err != errBadInput {
+		t.Fatalf("bản đồ bốc sai kiểu: %v", err)
+	}
+	h.StartMatchOn(host, "m9")
+	if cfg = eng.sent[len(eng.sent)-1]["cfg"].(map[string]any); cfg["map_id"] != "m9" || r.Map != randomMap {
+		t.Fatalf("ngẫu nhiên: trận dùng bản đồ vừa bốc, phòng vẫn để ngẫu nhiên: %v %s", cfg, r.Map)
+	}
+}
+
+// Đội: vào phòng nhận đội còn trống, tự đổi đội mình, cấu hình trận mang đúng đội.
+func TestRoomTeam(t *testing.T) {
+	h := NewHub(8)
+	eng := &fakeEngine{}
+	h.SetEngine(eng)
+	host, g, l := NewSessionIn(h, 1, "Host"), NewSessionIn(h, 2, "G"), NewSessionIn(h, 3, "L")
+	if err := h.SetTeam(g, 1); err != errNotInRoom {
+		t.Fatalf("ngoài phòng: %v", err)
+	}
+	code, _ := h.CreateRoom(host, "t", "normal", "m", 4)
+	h.JoinRoom(g, code)
+	h.JoinRoom(l, code)
+	if got := teamsIn(lastMsg(host, "room")); got[1] != 0 || got[2] != 1 || got[3] != 2 {
+		t.Fatalf("mặc định mỗi người một đội: %v", got)
+	}
+	h.LeaveRoom(g)
+	h.JoinRoom(g, code)
+	if got := teamsIn(lastMsg(host, "room")); got[2] != 1 || got[3] != 2 {
+		t.Fatalf("vào lại nhận đội còn trống, người khác giữ nguyên: %v", got)
+	}
+	for _, bad := range []int{-1, maxTeams} {
+		if err := h.SetTeam(g, bad); err != errBadInput {
+			t.Fatalf("đội %d: %v", bad, err)
+		}
+	}
+	if err := h.SetTeam(g, 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := teamsIn(lastMsg(host, "room")); got[2] != 5 || got[1] != 0 || got[3] != 2 {
+		t.Fatalf("chỉ đội của mình đổi: %v", got)
+	}
+	h.SetTeam(g, 5)
+	if lastMsg(host, "room") != nil {
+		t.Fatal("không đổi gì thì không gửi lại")
+	}
+	h.StartMatch(host)
+	want := map[float64]float64{1: 0, 2: 5, 3: 2}
+	for _, x := range eng.sent[len(eng.sent)-1]["cfg"].(map[string]any)["players"].([]any) {
+		if p := x.(map[string]any); p["team"] != want[p["id"].(float64)] {
+			t.Fatalf("đội trong cấu hình trận: %v", p)
+		}
+	}
+	if err := h.SetTeam(g, 1); err != errPlaying {
+		t.Fatalf("đang chơi: %v", err)
+	}
+	h.EngineOver(h.rooms[code].mid, nil)
+	h.SetRoom(host, RoomSet{Mode: "super_cup"})
+	got := teamsIn(lastMsg(g, "room"))
+	seen := map[int]bool{got[1]: true, got[2]: true, got[3]: true}
+	if !seen[0] || !seen[1] || !seen[2] {
+		t.Fatalf("đổi chế độ thì chia lại đội: %v", got)
+	}
+}
+
+// Vai Anh Hùng và ngoại hình đổi trong phòng: cả phòng thấy ngay, trận dùng đúng cái mới. Phòng 1 người tạo được.
+func TestRoomRoleAndLook(t *testing.T) {
+	h := NewHub(9)
+	eng := &fakeEngine{}
+	h.SetEngine(eng)
+	host, g, solo := NewSessionIn(h, 1, "Host"), NewSessionIn(h, 2, "G"), NewSessionIn(h, 3, "S")
+	c1, err := h.CreateRoom(solo, "t", "w_boss", "m", 1)
+	if err != nil {
+		t.Fatalf("phòng 1 người: %v", err)
+	}
+	if err := h.JoinRoom(g, c1); err != errFull {
+		t.Fatalf("phòng 1 người đã đủ: %v", err)
+	}
+	if _, err := h.CreateRoom(g, "t", "hero", "m", 0); err != errBadRoom {
+		t.Fatalf("0 người: %v", err)
+	}
+	if err := h.SetRole(g, "boss"); err != errBadInput {
+		t.Fatalf("vai lạ: %v", err)
+	}
+	h.SetRole(g, "mage") // chọn trước khi vào phòng vẫn được giữ
+	code, _ := h.CreateRoom(host, "t", "hero", "m", 4)
+	h.JoinRoom(g, code)
+	member := func(s *Session, id float64) map[string]any {
+		m := lastMsg(s, "room")
+		if m == nil {
+			return nil
+		}
+		for _, x := range m["room"].(map[string]any)["members"].([]any) {
+			if p := x.(map[string]any); p["id"] == id {
+				return p
+			}
+		}
+		return nil
+	}
+	if p := member(host, 2); p["role"] != "mage" {
+		t.Fatalf("chủ phòng phải thấy vai: %v", p)
+	}
+	h.SetRole(g, "warrior")
+	if p := member(host, 2); p == nil || p["role"] != "warrior" {
+		t.Fatalf("đổi vai trong phòng: %v", p)
+	}
+	h.SetRole(g, "mage")
+	lastMsg(host, "")
+	h.SetLook(g, map[string]string{"char": "bazzi", "hat": "h1"})
+	if p := member(host, 2); p == nil || p["char"] != "bazzi" || p["look"].(map[string]any)["hat"] != "h1" {
+		t.Fatalf("đổi ngoại hình trong phòng: %v", p)
+	}
+	h.SetRole(g, "mage")
+	h.SetLook(g, map[string]string{"char": "bazzi", "hat": "h1"})
+	if member(host, 2) != nil {
+		t.Fatal("không đổi gì thì không gửi lại")
+	}
+	h.StartMatch(host)
+	ps := eng.sent[len(eng.sent)-1]["cfg"].(map[string]any)["players"].([]any)
+	a, b := ps[0].(map[string]any), ps[1].(map[string]any)
+	if a["role"] != "warrior" || b["role"] != "mage" || b["look"].(map[string]any)["char"] != "bazzi" {
+		t.Fatalf("cấu hình trận: %v", ps)
+	}
+}
+
+// Có cấu hình matchd nhưng matchd đang khởi động lại: báo no_engine, phòng giữ nguyên; nối lại thì bắt đầu được.
+func TestStartWithoutEngine(t *testing.T) {
+	h := NewHub(10)
+	h.needEngine = true
+	host, g := NewSessionIn(h, 1, "Host"), NewSessionIn(h, 2, "G")
+	code, _ := h.CreateRoom(host, "t", "normal", "m", 4)
+	h.JoinRoom(g, code)
+	h.SetReady(g, true)
+	lastMsg(g, "")
+	if err := h.StartMatch(host); err != errNoEngine {
+		t.Fatalf("chưa có matchd: %v", err)
+	}
+	r := h.rooms[code]
+	if r.Playing || r.match != nil || !r.ready[2] || lastMsg(g, "match_start") != nil {
+		t.Fatalf("phòng phải giữ nguyên: %+v", r)
+	}
+	h.SetEngine(&fakeEngine{})
+	if err := h.StartMatch(host); err != nil || !r.Playing {
+		t.Fatalf("matchd nối lại: %v", err)
+	}
+}
