@@ -61,6 +61,10 @@ func cleanInput(in map[string]any) map[string]any {
 			if b, ok := v.(bool); ok && b {
 				out[k] = true
 			}
+		case k == "n": // số thứ tự lệnh: matchd báo lại để máy khách so đúng thời điểm
+			if f, ok := v.(float64); ok && f >= 1 && f <= 1e9 && f == float64(int(f)) {
+				out[k] = int(f)
+			}
 		case k == "bag":
 			if f, ok := v.(float64); ok && f >= 0 && f <= 8 && f == float64(int(f)) {
 				out[k] = int(f)

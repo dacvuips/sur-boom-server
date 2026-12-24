@@ -769,3 +769,17 @@ func hasMsg(s *Session, typ string) bool {
 		}
 	}
 }
+
+// số thứ tự lệnh (n) đi qua bộ lọc; giá trị lạ bị bỏ
+func TestInputSeq(t *testing.T) {
+	for _, f := range []func(map[string]any) map[string]any{cleanInput, cleanWorldInput} {
+		if out := f(map[string]any{"dir": "up", "n": 7.0}); out["n"] != 7 {
+			t.Fatalf("n: %v", out)
+		}
+		for _, bad := range []any{-1.0, 0.0, 1.5, 2e9, "3", true} {
+			if out := f(map[string]any{"n": bad}); len(out) != 0 {
+				t.Fatalf("%v lọt: %v", bad, out)
+			}
+		}
+	}
+}

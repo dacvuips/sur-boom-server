@@ -264,6 +264,10 @@ func cleanWorldInput(in map[string]any) map[string]any {
 			if b, ok := v.(bool); ok && b {
 				out[k] = true
 			}
+		case "n": // số thứ tự lệnh: worldd báo lại để máy khách so đúng thời điểm
+			if f, ok := v.(float64); ok && f >= 1 && f <= 1e9 && f == float64(int(f)) {
+				out[k] = int(f)
+			}
 		case "skill":
 			if f, ok := v.(float64); ok && f >= 1 && f <= 3 && f == float64(int(f)) {
 				out[k] = int(f)
