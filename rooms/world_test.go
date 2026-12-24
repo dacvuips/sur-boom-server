@@ -297,3 +297,42 @@ func TestHeavyOK(t *testing.T) {
 		t.Fatal("phải hồi 1 lượt mỗi giây")
 	}
 }
+
+// Kéo cần chéo / bấm dồn dập quá mức tin: bỏ bớt, KHÔNG ngắt (trước đây ngắt -> văng khỏi ván, bóng đứng yên không nổ).
+// Lệnh thả phím vẫn phải tới worldd.
+func TestWorldInputBurstKeepsConnection(t *testing.T) {
+	a := newTestAuth(t)
+	hub := NewHub(1)
+	srv := &server{hub: hub, v: a.v, names: fakeNames{}, origins: map[string]bool{}, matchdSecret: "s3cret", world: NewWorldRelay(hub)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws", srv.serveWS)
+	mux.HandleFunc("GET /worldd", srv.serveWorldd)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	wd := dialWSPath(t, ts.URL, "/worldd")
+	wd.sendJSON(t, map[string]any{"t": "hello", "secret": "s3cret"})
+	wd.until(t, "welcome")
+	c := dialWS(t, ts.URL)
+	c.sendJSON(t, map[string]any{"t": "auth", "token": a.token(t, 5, "access", "bom-game", time.Minute)})
+	c.until(t, "welcome")
+	c.sendJSON(t, map[string]any{"t": "world_join", "mode": "boss"})
+	wd.until(t, "join")
+	for i := 0; i < 90; i++ {
+		c.sendJSON(t, map[string]any{"t": "world_input", "inp": map[string]any{"dir": []string{"up", "left"}[i%2]}})
+	}
+	c.sendJSON(t, map[string]any{"t": "world_input", "inp": map[string]any{"dir": ""}})
+	n := 0
+	for {
+		in := wd.until(t, "input")
+		n++
+		if in["inp"].(map[string]any)["dir"] == "" {
+			break
+		}
+	}
+	if n > maxMsgPerSec+1 {
+		t.Fatalf("worldd nhận %d lệnh, phải bị bỏ bớt", n)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	c.sendJSON(t, map[string]any{"t": "ping"})
+	c.until(t, "pong")
+}

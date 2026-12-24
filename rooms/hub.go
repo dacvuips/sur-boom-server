@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"math"
 	"math/rand"
 	"regexp"
@@ -21,7 +22,7 @@ const (
 	maxTitleRunes = 40  // tên phòng
 	maxChatRunes  = 120 // chat sảnh
 	maxNameRunes  = 24  // tên hiển thị (nếu database trả dài hơn)
-	outBuffer     = 64  // tin chờ gửi cho mỗi kết nối
+	outBuffer     = 256 // tin chờ gửi cho mỗi kết nối: ~17 giây trạng thái trận (15 tin/giây) khi mạng điện thoại khựng
 	chatInterval  = time.Second
 )
 
@@ -134,7 +135,10 @@ func (h *Hub) sendLocked(s *Session, v any) {
 	select {
 	case s.out <- b:
 	default:
-		s.kick() // đọc chậm: ngắt để không chặn các người khác
+		s.kickOnce.Do(func() { // đọc chậm: ngắt để không chặn các người khác
+			log.Printf("rooms: ngắt %d: đọc chậm, đầy %d tin chờ", s.ID, outBuffer)
+			close(s.kicked)
+		})
 	}
 }
 

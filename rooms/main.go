@@ -34,7 +34,8 @@ const (
 	idleTimeout    = 60 * time.Second // client gửi {"t":"ping"} mỗi ~20 giây
 	pingInterval   = 25 * time.Second
 	tickInterval   = 50 * time.Millisecond // 20 nhịp/giây
-	maxMsgPerSec   = 40
+	maxMsgPerSec   = 40                    // quá mức này trong 1 giây: bỏ tin (không ngắt — ngắt là người chơi văng khỏi ván)
+	floodMsgPerSec = 400                   // phá thật sự: ngắt
 	fallbackName   = "Khách"
 	maxInboundJSON = maxMessage
 )
@@ -192,16 +193,35 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 		conn.setReadDeadline(time.Now().Add(idleTimeout))
 		msg, err := conn.readMessage()
 		if err != nil {
+			log.Printf("rooms: %d rời: %v", sess.ID, err)
 			return
 		}
 		if now := time.Now(); now.Sub(window) >= time.Second {
+			if count > maxMsgPerSec {
+				log.Printf("rooms: %d gửi %d tin trong 1 giây, đã bỏ bớt", sess.ID, count)
+			}
 			window, count = now, 0
 		}
-		if count++; count > maxMsgPerSec || len(msg) > maxInboundJSON {
+		if count++; count > floodMsgPerSec || len(msg) > maxInboundJSON {
+			log.Printf("rooms: ngắt %d: %d tin trong 1 giây, tin %d byte", sess.ID, count, len(msg))
 			return
+		}
+		if count > maxMsgPerSec && !releasesKeys(msg) {
+			continue
 		}
 		s.dispatch(sess, msg)
 	}
+}
+
+// releasesKeys: lệnh "thả hết phím" (dir rỗng). Vẫn nhận khi đang bỏ bớt tin, kẻo nhân vật chạy mãi không dừng.
+func releasesKeys(raw []byte) bool {
+	var m struct {
+		T   string `json:"t"`
+		Inp struct {
+			Dir *string `json:"dir"`
+		} `json:"inp"`
+	}
+	return json.Unmarshal(raw, &m) == nil && (m.T == "world_input" || m.T == "minput") && m.Inp.Dir != nil && *m.Inp.Dir == ""
 }
 
 // writeLoop là goroutine duy nhất ghi tin hub -> client (ngoài pong/close trực tiếp của wsConn).
